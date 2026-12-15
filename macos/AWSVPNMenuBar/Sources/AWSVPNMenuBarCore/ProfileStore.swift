@@ -44,11 +44,35 @@ public struct VPNProfile: Identifiable, Sendable, Equatable {
     public let name: String
     public let path: String
     public let config: ProfileConfig?
+    public let metadata: OVPNProfileMetadata?
 
-    public init(name: String, path: String, config: ProfileConfig? = nil) {
+    public init(
+        name: String,
+        path: String,
+        config: ProfileConfig? = nil,
+        metadata: OVPNProfileMetadata? = nil
+    ) {
         self.name = name
         self.path = path
         self.config = config
+        self.metadata = metadata
+    }
+
+    /// One-line summary for the profile list: auth mode, AWS region and DNS configuration.
+    public var subtitle: String? {
+        var parts: [String] = []
+        if let mode = metadata?.authMode {
+            parts.append(mode.displayName)
+        }
+        if let region = metadata?.awsRegion {
+            parts.append(region)
+        }
+        if config?.noDNS == true {
+            parts.append("DNS disabled")
+        } else if let domains = config?.dnsDomains?.filter({ !$0.isEmpty }), !domains.isEmpty {
+            parts.append(domains.joined(separator: ", "))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
@@ -133,7 +157,14 @@ public struct ProfileStore: Sendable {
             guard filename.lowercased().hasSuffix(".ovpn") else { continue }
             let name = String(filename.dropLast(5))
             guard !name.isEmpty else { continue }
-            profiles.append(VPNProfile(name: name, path: url.path, config: userCfg.profiles[name]))
+            profiles.append(
+                VPNProfile(
+                    name: name,
+                    path: url.path,
+                    config: userCfg.profiles[name],
+                    metadata: OVPNProfileMetadata.parse(contentsOf: url)
+                )
+            )
         }
 
         return profiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -271,7 +302,7 @@ public struct ProfileStore: Sendable {
                 continue
             }
 
-            let tokens = splitOVPNTokens(trimmed)
+            let tokens = OVPNTokenizer.split(trimmed)
             guard tokens.count >= 2 else {
                 outputLines.append(rawLine)
                 continue
@@ -301,33 +332,5 @@ public struct ProfileStore: Sendable {
         }
 
         return outputLines.joined(separator: "\n") + "\n"
-    }
-
-    private func splitOVPNTokens(_ line: String) -> [String] {
-        var tokens: [String] = []
-        var current = ""
-        var quote: Character?
-        for ch in line {
-            if let q = quote {
-                if ch == q {
-                    quote = nil
-                } else {
-                    current.append(ch)
-                }
-            } else if ch == "\"" || ch == "'" {
-                quote = ch
-            } else if ch.isWhitespace {
-                if !current.isEmpty {
-                    tokens.append(current)
-                    current = ""
-                }
-            } else {
-                current.append(ch)
-            }
-        }
-        if !current.isEmpty {
-            tokens.append(current)
-        }
-        return tokens
     }
 }

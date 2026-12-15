@@ -16,10 +16,10 @@ public enum VPNState: String, Codable, Sendable, Equatable {
 
     public var displayTitle: String {
         switch self {
-        case .offline: return "Daemon Offline"
-        case .disconnected: return "Disconnected"
+        case .offline: return "Daemon Not Running"
+        case .disconnected: return "Not Connected"
         case .connecting: return "Connecting…"
-        case .awaitingAuth: return "Awaiting SSO Sign-In"
+        case .awaitingAuth: return "Waiting for Sign-In…"
         case .awaitingCredentials: return "Credentials Required"
         case .authenticating: return "Authenticating…"
         case .configuring: return "Configuring Tunnel…"
@@ -44,23 +44,6 @@ public enum VPNState: String, Codable, Sendable, Equatable {
             return false
         default:
             return true
-        }
-    }
-
-    /// SF Symbol name for the menu bar status item.
-    public func menuBarSymbol(tunnelMode: String?) -> String {
-        switch self {
-        case .connected:
-            if tunnelMode?.lowercased() == "full" {
-                return "lock.shield.fill"
-            }
-            return "checkmark.shield.fill"
-        case .connecting, .authenticating, .configuring, .reconnecting, .disconnecting:
-            return "shield.lefthalf.filled"
-        case .awaitingAuth, .awaitingCredentials:
-            return "key.viewfinder"
-        case .disconnected, .offline:
-            return "shield.slash"
         }
     }
 }
@@ -227,10 +210,6 @@ public struct VPNStatus: Codable, Sendable, Equatable {
             return "\(base) (\(proto))"
         }
         return base
-    }
-
-    public var menuBarSymbol: String {
-        state.menuBarSymbol(tunnelMode: tunnelMode)
     }
 
     /// Deduplication key for auto-opening a SAML URL once per session+URL.

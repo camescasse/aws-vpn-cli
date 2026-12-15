@@ -9,10 +9,10 @@ final class AWSVPNMenuBarCoreTests: XCTestCase {
 
     func testDecodeAllVPNStates() throws {
         let stateCases: [(String, VPNState, String)] = [
-            ("disconnected", .disconnected, "shield.slash"),
+            ("disconnected", .disconnected, "shield"),
             ("connecting", .connecting, "shield.lefthalf.filled"),
-            ("awaiting_auth", .awaitingAuth, "key.viewfinder"),
-            ("awaiting_credentials", .awaitingCredentials, "key.viewfinder"),
+            ("awaiting_auth", .awaitingAuth, "key.fill"),
+            ("awaiting_credentials", .awaitingCredentials, "key.fill"),
             ("authenticating", .authenticating, "shield.lefthalf.filled"),
             ("configuring", .configuring, "shield.lefthalf.filled"),
             ("connected", .connected, "checkmark.shield.fill"),
@@ -243,6 +243,12 @@ final class AWSVPNMenuBarCoreTests: XCTestCase {
         XCTAssertEqual(profiles[1].config?.dnsDomains, ["corp.internal"])
         XCTAssertEqual(profiles[1].config?.samlPort, 35002)
         XCTAssertEqual(profiles[1].config?.timeoutSec, 90)
+        XCTAssertEqual(profiles[1].metadata?.remoteHost, "example.amazonaws.com")
+        XCTAssertEqual(profiles[1].metadata?.remotePort, 443)
+        XCTAssertEqual(profiles[1].metadata?.proto, "udp")
+        XCTAssertNil(profiles[1].metadata?.authMode)
+        XCTAssertEqual(profiles[1].subtitle, "corp.internal")
+        XCTAssertNil(profiles[0].subtitle)
 
         let inlined = try store.inlineOVPNConfig(at: vpnDir.appendingPathComponent("zeta.ovpn"))
         XCTAssertTrue(inlined.contains("<ca>"))

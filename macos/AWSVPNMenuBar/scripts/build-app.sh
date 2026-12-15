@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Builds the release binary and assembles AWSVPNMenuBar.app.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -6,13 +7,29 @@ PKG_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_NAME="AWSVPNMenuBar"
 BUNDLE_ID="dev.awsvpncli.menubar"
 INSTALL_DIR="${INSTALL_DIR:-${HOME}/Applications}"
-APP_BUNDLE="${INSTALL_DIR}/${APP_NAME}.app"
-LAUNCH=1
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [--install] [--launch | --no-launch]
+
+  (no option)   Build the release binary and assemble .build/${APP_NAME}.app.
+  --install     Also install the bundle into \${INSTALL_DIR} (default: ~/Applications).
+                A running instance stops before the install and starts again after it.
+  --launch      Start the app after the build.
+  --no-launch   Do not start the app, also if an instance was running.
+EOF
+}
+
+INSTALL=0
+LAUNCH=auto
 
 for arg in "$@"; do
     case "$arg" in
-        --no-launch) LAUNCH=0 ;;
-        *) echo "Unknown argument: $arg" >&2; exit 1 ;;
+        --install) INSTALL=1 ;;
+        --launch) LAUNCH=yes ;;
+        --no-launch) LAUNCH=no ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown argument: $arg" >&2; usage >&2; exit 1 ;;
     esac
 done
 
@@ -31,22 +48,15 @@ VERSION="$(git -C "${PKG_DIR}" describe --tags --exact-match 2>/dev/null || echo
 SHORT_VERSION="${VERSION#v}"
 BUILD_NUMBER="$(git -C "${PKG_DIR}" rev-parse --short HEAD 2>/dev/null || echo "1")"
 
-echo "==> Assembling ${APP_BUNDLE}..."
-mkdir -p "${INSTALL_DIR}"
+# Assemble and sign the bundle in the build directory. The install step copies it.
+STAGED_BUNDLE="${PKG_DIR}/.build/${APP_NAME}.app"
+echo "==> Assembling ${STAGED_BUNDLE}..."
+rm -rf "${STAGED_BUNDLE}"
+mkdir -p "${STAGED_BUNDLE}/Contents/MacOS" "${STAGED_BUNDLE}/Contents/Resources"
+cp "${BIN_PATH}" "${STAGED_BUNDLE}/Contents/MacOS/${APP_NAME}"
+chmod 0755 "${STAGED_BUNDLE}/Contents/MacOS/${APP_NAME}"
 
-# Stop any running instance cleanly before replacing the bundle.
-if pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
-    echo "==> Stopping existing ${APP_NAME} instance..."
-    pkill -x "${APP_NAME}" || true
-    sleep 0.5
-fi
-
-rm -rf "${APP_BUNDLE}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
-cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
-chmod 0755 "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
-
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
+cat > "${STAGED_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -81,12 +91,32 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> Ad-hoc signing ${APP_BUNDLE}..."
-codesign --force --deep --sign - "${APP_BUNDLE}"
+echo "==> Ad-hoc signing ${STAGED_BUNDLE}..."
+codesign --force --deep --sign - "${STAGED_BUNDLE}"
 
-echo "==> Installed ${APP_BUNDLE}"
+APP_BUNDLE="${STAGED_BUNDLE}"
+WAS_RUNNING=0
 
-if [[ "${LAUNCH}" -eq 1 ]]; then
+if [[ "${INSTALL}" -eq 1 ]]; then
+    APP_BUNDLE="${INSTALL_DIR}/${APP_NAME}.app"
+    mkdir -p "${INSTALL_DIR}"
+
+    # Stop a running instance before the bundle changes.
+    if pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
+        echo "==> Stopping the running ${APP_NAME} instance..."
+        WAS_RUNNING=1
+        pkill -x "${APP_NAME}" || true
+        sleep 0.5
+    fi
+
+    rm -rf "${APP_BUNDLE}"
+    cp -R "${STAGED_BUNDLE}" "${APP_BUNDLE}"
+    echo "==> Installed ${APP_BUNDLE}"
+else
+    echo "==> Built ${APP_BUNDLE} (use --install to copy it into ${INSTALL_DIR})"
+fi
+
+if [[ "${LAUNCH}" == "yes" || ( "${LAUNCH}" == "auto" && "${WAS_RUNNING}" -eq 1 ) ]]; then
     echo "==> Launching ${APP_BUNDLE}..."
     open "${APP_BUNDLE}"
 fi
