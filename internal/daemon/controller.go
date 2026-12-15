@@ -911,6 +911,9 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 				})
 			}
 		},
+		OnDebug: func(msg string) {
+			c.logger.Info("ovpn wire", "session_id", sess.id, "detail", msg)
+		},
 	})
 	if err != nil {
 		return nil, err

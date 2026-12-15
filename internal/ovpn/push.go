@@ -287,6 +287,12 @@ func (a *PushAccumulator) Build(defaultTopology string) (*PushConfig, error) {
 			if len(fields) >= 2 {
 				pc.KeyDerivation = strings.ToLower(fields[1])
 			}
+		case "protocol-flags":
+			for _, flag := range fields[1:] {
+				if strings.EqualFold(flag, "tls-ekm") {
+					pc.KeyDerivation = "tls-ekm"
+				}
+			}
 		case "ping":
 			if len(fields) >= 2 {
 				if v, err := strconv.Atoi(fields[1]); err == nil && v >= 0 {
@@ -324,7 +330,11 @@ func (a *PushAccumulator) Build(defaultTopology string) (*PushConfig, error) {
 				if strings.EqualFold(msgParts[0], "msg") && len(msgParts) > 1 {
 					msgParts = msgParts[1:]
 				}
-				pc.Banners = append(pc.Banners, strings.Join(msgParts, " "))
+				banner := strings.Join(msgParts, " ")
+				// Ignore internal AWS Client VPN CRV1:: metadata echoes (VPN_IP, CRM_ENABLED, etc.).
+				if !strings.HasPrefix(banner, "CRV1::") {
+					pc.Banners = append(pc.Banners, banner)
+				}
 			}
 		}
 	}

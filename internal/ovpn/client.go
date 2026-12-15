@@ -56,6 +56,7 @@ type ClientOptions struct {
 	OnStateChange func(stage string)
 	OnBanner      func(msg string)
 	OnRenegotiate func(keyID uint8)
+	OnDebug       func(msg string)
 }
 
 // Stats holds live tunnel byte and packet counters.
@@ -79,6 +80,9 @@ type Client struct {
 	onStateChange func(stage string)
 	onBanner      func(msg string)
 	onRenegotiate func(keyID uint8)
+	onDebug       func(msg string)
+	debugRxCount  atomic.Uint32
+	debugTxCount  atomic.Uint32
 
 	mu              sync.Mutex
 	endpoint        ResolvedEndpoint
@@ -146,6 +150,7 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		onStateChange: opts.OnStateChange,
 		onBanner:      opts.OnBanner,
 		onRenegotiate: opts.OnRenegotiate,
+		onDebug:       opts.OnDebug,
 		doneCh:        make(chan struct{}),
 		inboundPkts:   make(chan []byte, 256),
 	}, nil
@@ -334,6 +339,10 @@ func (c *Client) SendIPPacket(pkt []byte) error {
 	sealed, err := key.Encrypt(nil, payload)
 	if err != nil {
 		return err
+	}
+	if c.onDebug != nil && c.debugTxCount.Add(1) <= 3 {
+		op, kid, _ := PeekHeader(sealed)
+		c.onDebug(fmt.Sprintf("tx data packet: opcode=%d key_id=%d plain_len=%d wire_len=%d ip_ver=%d", op, kid, len(payload), len(sealed), payload[0]>>4))
 	}
 	if err := tr.WritePacket(sealed); err != nil {
 		return err
@@ -692,6 +701,17 @@ func (c *Client) runHandshakeAttempt(ctx context.Context, ep ResolvedEndpoint, u
 		return nil, err
 	}
 
+	if c.onDebug != nil {
+		var nonRouteOpts []string
+		for _, o := range pushCfg.RawOptions {
+			if !strings.HasPrefix(o, "route ") && !strings.HasPrefix(o, "route-ipv6 ") {
+				nonRouteOpts = append(nonRouteOpts, o)
+			}
+		}
+		c.onDebug(fmt.Sprintf("tunnel established: tls=0x%04x cipher=%s key_derivation=%q use_peer_id=%v peer_id=%d server_opts=%q push_non_routes=%v",
+			tlsConn.ConnectionState().Version, cipherName, pushCfg.KeyDerivation, pushCfg.HasPeerID, pushCfg.PeerID, serverKS.Options, nonRouteOpts))
+	}
+
 	now := time.Now()
 	c.lastRecvNs.Store(now.UnixNano())
 	c.lastSendNs.Store(now.UnixNano())
@@ -838,15 +858,30 @@ func (c *Client) handleDataPacket(keyID uint8, raw []byte) {
 	dcKey := c.dataKeys[keyID&0x07]
 	c.mu.Unlock()
 	if dcKey == nil {
+		if c.onDebug != nil && c.debugRxCount.Add(1) <= 5 {
+			op, _, _ := PeekHeader(raw)
+			c.onDebug(fmt.Sprintf("rx data packet dropped (no key): opcode=%d key_id=%d wire_len=%d", op, keyID, len(raw)))
+		}
 		return
 	}
 
 	plain, err := dcKey.Decrypt(nil, raw)
 	if err != nil {
+		if c.onDebug != nil && c.debugRxCount.Add(1) <= 5 {
+			op, _, _ := PeekHeader(raw)
+			c.onDebug(fmt.Sprintf("rx data packet decrypt failed: opcode=%d key_id=%d wire_len=%d err=%v", op, keyID, len(raw), err))
+		}
 		return
 	}
 	if IsKeepalivePing(plain) {
+		if c.onDebug != nil && c.debugRxCount.Add(1) <= 5 {
+			c.onDebug(fmt.Sprintf("rx keepalive ping: key_id=%d", keyID))
+		}
 		return
+	}
+	if c.onDebug != nil && c.debugRxCount.Add(1) <= 3 {
+		op, _, _ := PeekHeader(raw)
+		c.onDebug(fmt.Sprintf("rx data packet ok: opcode=%d key_id=%d plain_len=%d ip_ver=%d", op, keyID, len(plain), plain[0]>>4))
 	}
 
 	if c.cfg.MSSFix > 0 {

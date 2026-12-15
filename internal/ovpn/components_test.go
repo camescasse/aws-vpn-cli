@@ -2555,6 +2555,24 @@ func TestPushAccumulator_TopologiesAndOptions(t *testing.T) {
 		}
 	})
 
+	t.Run("protocol_flags_tls_ekm_and_crv1_echo_filter", func(t *testing.T) {
+		var accPF PushAccumulator
+		done, err := accPF.AddPushReply("PUSH_REPLY,topology subnet,ifconfig 10.8.0.5 255.255.255.0,protocol-flags cc-exit tls-ekm,peer-id 3,cipher AES-256-GCM,echo CRV1::VPN_IP::1.2.3.4,echo msg Welcome to Corp VPN")
+		if err != nil || !done {
+			t.Fatalf("AddPushReply(protocol-flags) = (%v, %v), want (true, nil)", done, err)
+		}
+		pc, err := accPF.Build("")
+		if err != nil {
+			t.Fatalf("Build(protocol-flags) failed: %v", err)
+		}
+		if pc.KeyDerivation != "tls-ekm" {
+			t.Errorf("KeyDerivation = %q, want tls-ekm from protocol-flags", pc.KeyDerivation)
+		}
+		if len(pc.Banners) != 1 || pc.Banners[0] != "Welcome to Corp VPN" {
+			t.Errorf("Banners = %v, want only non-CRV1 banner [Welcome to Corp VPN]", pc.Banners)
+		}
+	})
+
 	t.Run("invalid_push_values", func(t *testing.T) {
 		badMsgs := []string{
 			"PUSH_REPLY,peer-id notanumber",
