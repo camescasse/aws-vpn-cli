@@ -90,14 +90,45 @@ extension VPNStatus {
         }
     }
 
-    /// The tunnel parameters are known in these states.
+    /// The tunnel parameters are complete in these states.
+    ///
+    /// The `configuring` state is not in the list. The daemon reports only the server
+    /// address then, and the full set follows in less than one second. A section
+    /// with one row would change the popover height two times in that interval.
     public var showsConnectionDetails: Bool {
         switch state {
-        case .connected, .configuring, .reconnecting:
+        case .connected, .reconnecting:
             return tunnelIP != nil || tunnelIPv6 != nil || serverIP != nil || tunIface != nil
         default:
             return false
         }
+    }
+
+    /// Callouts for this snapshot, in display order.
+    ///
+    /// This list is the only source of the callout section. An empty list means
+    /// that the section, and its padding, is not in the view tree.
+    public func callouts(connectionError: String? = nil, actionError: String? = nil) -> [StatusCallout] {
+        var list: [StatusCallout] = []
+        switch state {
+        case .offline:
+            list.append(.daemonOffline)
+        case .awaitingAuth:
+            list.append(.browserSignIn)
+        case .awaitingCredentials:
+            if let prompt = CredentialPrompt(status: self) {
+                list.append(.credentials(prompt))
+            }
+        default:
+            break
+        }
+        if let connectionError, !connectionError.isEmpty {
+            list.append(.connectionError(connectionError))
+        }
+        if let actionError, !actionError.isEmpty {
+            list.append(.actionError(actionError))
+        }
+        return list
     }
 
     /// Server endpoint as `ip:port` without the protocol suffix.
@@ -168,6 +199,31 @@ public struct AuthURLOpenGate: Sendable {
         }
         lastOpenedKey = key
         return url
+    }
+}
+
+/// One callout below the popover header.
+public enum StatusCallout: Sendable, Equatable, Identifiable {
+    /// The daemon socket is not reachable.
+    case daemonOffline
+    /// The session waits for the sign-in in the browser.
+    case browserSignIn
+    /// The session waits for typed input.
+    case credentials(CredentialPrompt)
+    /// The daemon reported an error for the last connection attempt.
+    case connectionError(String)
+    /// A command of the app failed.
+    case actionError(String)
+
+    /// Identity of the callout kind. A new error text does not change it.
+    public var id: String {
+        switch self {
+        case .daemonOffline: return "daemon-offline"
+        case .browserSignIn: return "browser-sign-in"
+        case .credentials: return "credentials"
+        case .connectionError: return "connection-error"
+        case .actionError: return "action-error"
+        }
     }
 }
 

@@ -70,6 +70,55 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(VPNStatus(state: .connected).showsConnectionDetails)
         XCTAssertFalse(VPNStatus(state: .connecting, serverIP: "1.2.3.4").showsConnectionDetails)
         XCTAssertFalse(VPNStatus(state: .disconnected, tunnelIP: "10.0.0.2").showsConnectionDetails)
+        // The daemon reports only the server address in this state. See `showsConnectionDetails`.
+        XCTAssertFalse(VPNStatus(state: .configuring, serverIP: "1.2.3.4").showsConnectionDetails)
+        XCTAssertFalse(VPNStatus(state: .disconnecting, tunnelIP: "10.0.0.2").showsConnectionDetails)
+    }
+
+    // MARK: - Callouts
+
+    func testStatesWithoutCalloutHaveAnEmptyList() {
+        let quietStates: [VPNState] = [
+            .disconnected, .connecting, .authenticating, .configuring, .connected, .reconnecting, .disconnecting,
+        ]
+        for state in quietStates {
+            XCTAssertEqual(VPNStatus(state: state).callouts(), [], "\(state)")
+        }
+    }
+
+    func testCalloutForEachWaitingState() {
+        XCTAssertEqual(VPNStatus(state: .offline).callouts(), [.daemonOffline])
+        XCTAssertEqual(VPNStatus(state: .awaitingAuth).callouts(), [.browserSignIn])
+        XCTAssertEqual(
+            VPNStatus(state: .awaitingAuth, authURL: "https://example.com/saml").callouts(),
+            [.browserSignIn]
+        )
+        XCTAssertEqual(VPNStatus(state: .awaitingCredentials).callouts(), [.credentials(.usernamePassword)])
+        XCTAssertEqual(
+            VPNStatus(state: .awaitingCredentials, challengePrompt: "Code:", challengeEcho: true).callouts(),
+            [.credentials(.challenge(prompt: "Code:", echo: true))]
+        )
+    }
+
+    func testErrorCalloutsFollowTheStateCalloutInOrder() {
+        XCTAssertEqual(
+            VPNStatus(state: .disconnected).callouts(connectionError: "timeout", actionError: "conflict"),
+            [.connectionError("timeout"), .actionError("conflict")]
+        )
+        XCTAssertEqual(
+            VPNStatus(state: .awaitingAuth).callouts(actionError: "conflict"),
+            [.browserSignIn, .actionError("conflict")]
+        )
+        XCTAssertEqual(VPNStatus(state: .disconnected).callouts(connectionError: "", actionError: ""), [])
+    }
+
+    func testCalloutIdentityIgnoresTheText() {
+        XCTAssertEqual(StatusCallout.connectionError("a").id, StatusCallout.connectionError("b").id)
+        let all: [StatusCallout] = [
+            .daemonOffline, .browserSignIn, .credentials(.usernamePassword),
+            .connectionError("a"), .actionError("a"),
+        ]
+        XCTAssertEqual(Set(all.map(\.id)).count, all.count)
     }
 
     func testAccessibilitySummary() {

@@ -19,6 +19,10 @@ final class VPNViewModel: ObservableObject {
     @Published private(set) var isPopoverVisible = false
     /// Increments each time the popover opens.
     @Published private(set) var presentationCount = 0
+    /// Open state of the routes list in the connection details.
+    @Published var showsRoutes = false
+    /// Open state of the DNS list in the connection details.
+    @Published var showsDNS = false
     @Published private var dismissedConnectionError: String?
 
     let traffic = TrafficMonitor()
@@ -52,12 +56,20 @@ final class VPNViewModel: ObservableObject {
     }
 
     #if DEBUG
-    /// Static model for previews and design snapshots. It opens no socket and reads no file.
+    /// Static model for previews, design snapshots and layout tests.
+    ///
+    /// It opens no socket, reads no file, starts no process and opens no URL.
+    /// The commands that talk to the daemon do nothing in this model.
     init(
         fixtureStatus: VPNStatus,
         profiles: [VPNProfile],
         pendingProfile: String? = nil,
-        actionError: String? = nil
+        isDisconnecting: Bool = false,
+        isSubmittingAuth: Bool = false,
+        actionError: String? = nil,
+        dismissedConnectionError: String? = nil,
+        showsRoutes: Bool = false,
+        showsDNS: Bool = false
     ) {
         self.client = UnixSocketClient()
         self.profileStore = ProfileStore()
@@ -66,7 +78,13 @@ final class VPNViewModel: ObservableObject {
         self.status = fixtureStatus
         self.profiles = profiles
         self.pendingProfile = pendingProfile
+        self.isDisconnecting = isDisconnecting
+        self.isSubmittingAuth = isSubmittingAuth
         self.actionError = actionError
+        self.dismissedConnectionError = dismissedConnectionError
+        self.showsRoutes = showsRoutes
+        self.showsDNS = showsDNS
+        self.lastSeq = fixtureStatus.seq
         traffic.setLive(true)
         traffic.ingest(fixtureStatus)
     }
@@ -135,6 +153,11 @@ final class VPNViewModel: ObservableObject {
         return error
     }
 
+    /// Callouts below the header, in display order.
+    var callouts: [StatusCallout] {
+        status.callouts(connectionError: connectionError, actionError: actionError)
+    }
+
     var tunnelAddress: String? {
         guard status.state == .connected else { return nil }
         return status.tunnelIP ?? status.tunnelIPv6
@@ -182,7 +205,7 @@ final class VPNViewModel: ObservableObject {
 
         traffic.ingest(snapshot)
 
-        if let url = authGate.urlToOpen(for: snapshot) {
+        if let url = authGate.urlToOpen(for: snapshot), isLive {
             NSWorkspace.shared.open(url)
         }
         if snapshot.state.isActiveSession, let profile = snapshot.profile {
@@ -191,7 +214,16 @@ final class VPNViewModel: ObservableObject {
 
         // A stats tick changes the counters only. Do not publish it as a state change.
         guard !snapshot.isEquivalentIgnoringTelemetry(to: status) else { return }
+        if !snapshot.showsConnectionDetails {
+            // The lists are not on screen. The next session starts with the lists closed.
+            collapseDetailLists()
+        }
         status = snapshot
+    }
+
+    private func collapseDetailLists() {
+        if showsRoutes { showsRoutes = false }
+        if showsDNS { showsDNS = false }
     }
 
     // MARK: - Popover Lifecycle
@@ -203,6 +235,10 @@ final class VPNViewModel: ObservableObject {
         if visible {
             presentationCount += 1
             refreshProfiles()
+        } else {
+            // Close the lists while the window is off screen. Then the window has
+            // its compact height before the next presentation.
+            collapseDetailLists()
         }
     }
 
@@ -242,7 +278,7 @@ final class VPNViewModel: ObservableObject {
     }
 
     func connect(_ profile: VPNProfile) {
-        guard pendingProfile == nil else { return }
+        guard isLive, pendingProfile == nil else { return }
         actionError = nil
         dismissedConnectionError = nil
         pendingProfile = profile.name
@@ -261,7 +297,7 @@ final class VPNViewModel: ObservableObject {
     }
 
     func disconnect() {
-        guard !isDisconnecting else { return }
+        guard isLive, !isDisconnecting else { return }
         actionError = nil
         isDisconnecting = true
 
@@ -278,12 +314,12 @@ final class VPNViewModel: ObservableObject {
     }
 
     func openAuthURL() {
-        guard let url = status.authWebURL else { return }
+        guard isLive, let url = status.authWebURL else { return }
         NSWorkspace.shared.open(url)
     }
 
     func submitCredentials(username: String, password: String) {
-        if let profile = status.profile {
+        if isLive, let profile = status.profile {
             defaults.set(username, forKey: Self.usernameKeyPrefix + profile)
         }
         submitAuth(
@@ -300,7 +336,7 @@ final class VPNViewModel: ObservableObject {
     }
 
     private func submitAuth(_ request: AuthRequest) {
-        guard !isSubmittingAuth else { return }
+        guard isLive, !isSubmittingAuth else { return }
         actionError = nil
         isSubmittingAuth = true
 
@@ -329,6 +365,7 @@ final class VPNViewModel: ObservableObject {
     }
 
     func openProfilesFolder() {
+        guard isLive else { return }
         let folder = profileStore.profilesDir
         // Profiles can contain private keys. Keep a new folder private to the user.
         try? FileManager.default.createDirectory(
@@ -340,6 +377,7 @@ final class VPNViewModel: ObservableObject {
     }
 
     func quit() {
+        guard isLive else { return }
         streamTask?.cancel()
         NSApplication.shared.terminate(nil)
     }
@@ -349,3 +387,74 @@ final class VPNViewModel: ObservableObject {
         defaults.set(name, forKey: Self.lastProfileKey)
     }
 }
+
+#if DEBUG
+// MARK: - Fixture Control
+
+/// State changes for a fixture model. The layout tests and the debug tools use them
+/// to replay a daemon session without a daemon.
+extension VPNViewModel {
+    /// Applies one daemon snapshot, the same as an event from the stream.
+    /// The snapshot gets the next sequence number.
+    func applyFixtureSnapshot(_ snapshot: VPNStatus) {
+        precondition(!isLive, "A live model gets its snapshots from the daemon.")
+        var next = snapshot
+        next.seq = lastSeq + 1
+        apply(next)
+    }
+
+    /// Sets the flags of a request in progress.
+    func setFixtureActivity(
+        pendingProfile: String? = nil,
+        isDisconnecting: Bool = false,
+        isSubmittingAuth: Bool = false
+    ) {
+        precondition(!isLive, "A live model sets these flags from its commands.")
+        self.pendingProfile = pendingProfile
+        self.isDisconnecting = isDisconnecting
+        self.isSubmittingAuth = isSubmittingAuth
+    }
+
+    func setFixtureActionError(_ message: String?) {
+        precondition(!isLive, "A live model sets this value from its commands.")
+        actionError = message
+    }
+
+    func setFixtureProfiles(_ profiles: [VPNProfile]) {
+        precondition(!isLive, "A live model reads its profiles from the disk.")
+        self.profiles = profiles
+    }
+
+    /// Replaces the visible state with the state of a fixture.
+    func loadFixture(_ fixture: PreviewFixture) {
+        precondition(!isLive, "A live model gets its state from the daemon.")
+        lastSeq = fixture.status.seq
+        authGate = AuthURLOpenGate()
+        status = fixture.status
+        profiles = fixture.profiles
+        pendingProfile = fixture.pendingProfile
+        isDisconnecting = false
+        isSubmittingAuth = false
+        actionError = fixture.actionError
+        dismissedConnectionError = nil
+        showsRoutes = fixture.showsRoutes
+        showsDNS = fixture.showsDNS
+        traffic.ingest(fixture.status)
+    }
+
+    /// New fixture model with the same visible state. A view of the copy has no history.
+    func makeFixtureCopy() -> VPNViewModel {
+        VPNViewModel(
+            fixtureStatus: status,
+            profiles: profiles,
+            pendingProfile: pendingProfile,
+            isDisconnecting: isDisconnecting,
+            isSubmittingAuth: isSubmittingAuth,
+            actionError: actionError,
+            dismissedConnectionError: dismissedConnectionError,
+            showsRoutes: showsRoutes,
+            showsDNS: showsDNS
+        )
+    }
+}
+#endif

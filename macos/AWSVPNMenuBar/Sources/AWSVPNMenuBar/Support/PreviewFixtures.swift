@@ -18,7 +18,9 @@ struct PreviewFixture: Sendable {
             fixtureStatus: status,
             profiles: profiles,
             pendingProfile: pendingProfile,
-            actionError: actionError
+            actionError: actionError,
+            showsRoutes: showsRoutes,
+            showsDNS: showsDNS
         )
     }
 }
@@ -89,6 +91,17 @@ enum PreviewFixtures {
             rxBytes: 48_234_112,
             txBytes: 6_291_456
         )
+    }
+
+    /// A long profile list. The popover shows it in a scroll area.
+    static func manyProfiles(_ count: Int) -> [VPNProfile] {
+        (1...count).map { index in
+            VPNProfile(
+                name: "region-\(index)",
+                path: "/Users/example/.vpn/region-\(index).ovpn",
+                metadata: OVPNProfileMetadata(authMode: .saml, remoteHost: "vpn-\(index).example.com")
+            )
+        }
     }
 
     static func session(_ state: VPNState, profile: String = "manta") -> VPNStatus {

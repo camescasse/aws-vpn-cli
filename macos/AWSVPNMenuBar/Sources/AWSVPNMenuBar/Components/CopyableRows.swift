@@ -63,6 +63,7 @@ struct CopyableValueRow: View {
                 Spacer(minLength: 6)
                 CopyGlyph(isCopied: copied.isOn)
             }
+            .frame(height: MenuMetrics.detailRowContentHeight)
         }
         .buttonStyle(MenuRowButtonStyle(verticalPadding: 3))
         .help("Copy \(label)")
@@ -170,6 +171,7 @@ struct ExpandableRow<Content: View>: View {
                         .frame(width: 14)
                         .accessibilityHidden(true)
                 }
+                .frame(height: MenuMetrics.detailRowContentHeight)
             }
             .buttonStyle(MenuRowButtonStyle(verticalPadding: 3))
             .accessibilityLabel("\(label): \(summary)")

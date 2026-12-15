@@ -6,43 +6,57 @@ struct StatusCalloutsView: View {
     @ObservedObject var model: VPNViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if model.status.state == .offline {
-                OfflineCallout(socketPath: model.client.socketPath)
+        let callouts = model.callouts
+        // No callout means no stack and no padding. The section then has no height.
+        if !callouts.isEmpty {
+            VStack(alignment: .leading, spacing: MenuMetrics.calloutSpacing) {
+                ForEach(callouts) { callout in
+                    view(for: callout)
+                }
             }
-
-            InteractiveAuthView(model: model)
-
-            if let error = model.connectionError {
-                CalloutView(
-                    symbol: "exclamationmark.triangle.fill",
-                    tint: .red,
-                    title: "Connection Failed",
-                    message: error,
-                    onDismiss: { model.dismissConnectionError() }
-                )
-            }
-
-            if let error = model.actionError {
-                CalloutView(
-                    symbol: "exclamationmark.circle.fill",
-                    tint: .red,
-                    title: "Action Failed",
-                    message: error,
-                    onDismiss: { model.dismissActionError() }
-                )
-            }
+            .padding(.horizontal, MenuMetrics.edgeInset)
+            .padding(.bottom, MenuMetrics.calloutsBottomInset)
         }
-        .padding(.horizontal, MenuMetrics.edgeInset)
-        .padding(.bottom, hasContent ? 4 : 0)
     }
 
-    private var hasContent: Bool {
-        switch model.status.state {
-        case .offline, .awaitingAuth, .awaitingCredentials:
-            return true
-        default:
-            return model.connectionError != nil || model.actionError != nil
+    @ViewBuilder
+    private func view(for callout: StatusCallout) -> some View {
+        switch callout {
+        case .daemonOffline:
+            OfflineCallout(socketPath: model.client.socketPath)
+        case .browserSignIn:
+            BrowserSignInCallout(
+                canOpen: model.status.authWebURL != nil,
+                open: { model.openAuthURL() }
+            )
+        case .credentials(let prompt):
+            CredentialsForm(
+                prompt: prompt,
+                profile: model.status.profile,
+                initialUsername: model.rememberedUsername(for: model.status.profile),
+                isSubmitting: model.isSubmittingAuth,
+                submitCredentials: { model.submitCredentials(username: $0, password: $1) },
+                submitResponse: { model.submitResponse($0, to: prompt) },
+                cancel: { model.disconnect() }
+            )
+            // A new prompt gets empty fields.
+            .id("\(model.status.sessionID ?? "")|\(prompt.title)")
+        case .connectionError(let message):
+            CalloutView(
+                symbol: "exclamationmark.triangle.fill",
+                tint: .red,
+                title: "Connection Failed",
+                message: message,
+                onDismiss: { model.dismissConnectionError() }
+            )
+        case .actionError(let message):
+            CalloutView(
+                symbol: "exclamationmark.circle.fill",
+                tint: .red,
+                title: "Action Failed",
+                message: message,
+                onDismiss: { model.dismissActionError() }
+            )
         }
     }
 }

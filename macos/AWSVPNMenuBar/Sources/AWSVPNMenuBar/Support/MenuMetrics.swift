@@ -13,6 +13,26 @@ enum MenuMetrics {
     static let rowCornerRadius: CGFloat = 6
     /// Width of the label column in the connection details.
     static let detailLabelWidth: CGFloat = 82
+
+    /// Height of the content of a one-line row in the connection details.
+    /// All one-line rows use it, thus the rows have the same pitch.
+    static let detailRowContentHeight: CGFloat = 16
+
+    /// Space above and below the line of a section separator.
+    static let dividerInset: CGFloat = 5
+    /// Full height of a section separator: the line and its two insets.
+    static let dividerHeight: CGFloat = 2 * dividerInset + 1
+
+    /// Space between two callouts.
+    static let calloutSpacing: CGFloat = 6
+    /// Space between the last callout and the separator below it.
+    static let calloutsBottomInset: CGFloat = 4
+
+    /// Height of the content of a profile row. All accessories fit in this height.
+    static let profileRowContentHeight: CGFloat = 30
+    static let profileRowVerticalPadding: CGFloat = 4
+    /// Full height of a profile row. The scroll area of a long list uses this value.
+    static let profileRowHeight: CGFloat = profileRowContentHeight + 2 * profileRowVerticalPadding
 }
 
 extension VPNStatusTone {

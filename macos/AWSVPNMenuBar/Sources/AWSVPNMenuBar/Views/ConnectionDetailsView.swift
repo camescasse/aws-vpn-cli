@@ -7,23 +7,10 @@ struct ConnectionDetailsView: View {
     let traffic: TrafficMonitor
     let isLive: Bool
 
-    @Environment(\.popoverPresentationID) private var presentationID
-    @State private var showsRoutes: Bool
-    @State private var showsDNS: Bool
-
-    init(
-        status: VPNStatus,
-        traffic: TrafficMonitor,
-        isLive: Bool,
-        initiallyShowsRoutes: Bool = false,
-        initiallyShowsDNS: Bool = false
-    ) {
-        self.status = status
-        self.traffic = traffic
-        self.isLive = isLive
-        _showsRoutes = State(initialValue: initiallyShowsRoutes)
-        _showsDNS = State(initialValue: initiallyShowsDNS)
-    }
+    /// The model owns the open state of the lists. It closes the lists when the
+    /// popover closes and when the session ends.
+    @Binding var showsRoutes: Bool
+    @Binding var showsDNS: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -49,11 +36,6 @@ struct ConnectionDetailsView: View {
             }
         }
         .padding(.horizontal, MenuMetrics.edgeInset)
-        // Each new presentation starts with the lists closed.
-        .onChange(of: presentationID) { _ in
-            showsRoutes = false
-            showsDNS = false
-        }
     }
 
     // MARK: - DNS

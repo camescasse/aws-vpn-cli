@@ -6,7 +6,6 @@ struct ProfileListView: View {
     @ObservedObject var model: VPNViewModel
 
     private static let maxVisibleRows = 6
-    private static let rowHeight: CGFloat = 40
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -18,7 +17,8 @@ struct ProfileListView: View {
                 ScrollView {
                     rows
                 }
-                .frame(height: (CGFloat(Self.maxVisibleRows) + 0.5) * Self.rowHeight)
+                // The half row shows that more rows are below.
+                .frame(height: (CGFloat(Self.maxVisibleRows) + 0.5) * MenuMetrics.profileRowHeight)
             } else {
                 rows
             }
@@ -55,7 +55,7 @@ struct ProfileListView: View {
     }
 }
 
-private struct ProfileRow: View {
+struct ProfileRow: View {
     let profile: VPNProfile
     let presentation: ProfileRowPresentation
     let badgeSymbol: String
@@ -84,9 +84,16 @@ private struct ProfileRow: View {
 
                 ProfileRowAccessory(presentation: presentation)
             }
-            .frame(minHeight: 30)
+            // A fixed height. The accessory changes on hover and during a request,
+            // and the row must not change its height then.
+            .frame(height: MenuMetrics.profileRowContentHeight)
         }
-        .buttonStyle(MenuRowButtonStyle(verticalPadding: 4, dimsWhenDisabled: dimsWhenDisabled))
+        .buttonStyle(
+            MenuRowButtonStyle(
+                verticalPadding: MenuMetrics.profileRowVerticalPadding,
+                dimsWhenDisabled: dimsWhenDisabled
+            )
+        )
         .disabled(!presentation.isEnabled)
         .help("\(presentation.action.title) \(profile.name)")
         .accessibilityLabel(profile.name)
@@ -96,7 +103,7 @@ private struct ProfileRow: View {
 }
 
 /// Trailing content of a profile row: the action on hover, a spinner, or the active checkmark.
-private struct ProfileRowAccessory: View {
+struct ProfileRowAccessory: View {
     let presentation: ProfileRowPresentation
 
     @Environment(\.isMenuRowHovered) private var isHovered

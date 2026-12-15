@@ -1,40 +1,12 @@
 import AWSVPNMenuBarCore
 import SwiftUI
 
-/// Contextual controls for the states that wait for the user:
-/// browser sign-in, username and password, MFA challenge and key passphrase.
-struct InteractiveAuthView: View {
-    @ObservedObject var model: VPNViewModel
+// Callouts for the states that wait for the user:
+// browser sign-in, username and password, MFA challenge and key passphrase.
+// `StatusCalloutsView` selects the callout from `VPNViewModel.callouts`.
 
-    @ViewBuilder
-    var body: some View {
-        switch model.status.state {
-        case .awaitingAuth:
-            BrowserSignInCallout(
-                canOpen: model.status.authWebURL != nil,
-                open: { model.openAuthURL() }
-            )
-        case .awaitingCredentials:
-            if let prompt = CredentialPrompt(status: model.status) {
-                CredentialsForm(
-                    prompt: prompt,
-                    profile: model.status.profile,
-                    initialUsername: model.rememberedUsername(for: model.status.profile),
-                    isSubmitting: model.isSubmittingAuth,
-                    submitCredentials: { model.submitCredentials(username: $0, password: $1) },
-                    submitResponse: { model.submitResponse($0, to: prompt) },
-                    cancel: { model.disconnect() }
-                )
-                // A new prompt gets empty fields.
-                .id("\(model.status.sessionID ?? "")|\(prompt.title)")
-            }
-        default:
-            EmptyView()
-        }
-    }
-}
-
-private struct BrowserSignInCallout: View {
+/// Callout of the `awaiting_auth` state.
+struct BrowserSignInCallout: View {
     let canOpen: Bool
     let open: () -> Void
 
@@ -57,7 +29,8 @@ private struct BrowserSignInCallout: View {
     }
 }
 
-private struct CredentialsForm: View {
+/// Callout of the `awaiting_credentials` state.
+struct CredentialsForm: View {
     private enum Field: Hashable {
         case username
         case secret

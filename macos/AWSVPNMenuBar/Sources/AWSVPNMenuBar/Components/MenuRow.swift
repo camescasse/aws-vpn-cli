@@ -66,6 +66,8 @@ struct MenuDivider: View {
     var body: some View {
         Divider()
             .padding(.horizontal, MenuMetrics.contentInset)
-            .padding(.vertical, 5)
+            .padding(.vertical, MenuMetrics.dividerInset)
+            // The line thickness can be less than one point. The height stays the same.
+            .frame(height: MenuMetrics.dividerHeight)
     }
 }

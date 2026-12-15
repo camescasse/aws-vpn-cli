@@ -31,5 +31,10 @@ let package = Package(
             dependencies: ["AWSVPNMenuBarCore"],
             path: "Tests/AWSVPNMenuBarCoreTests"
         ),
+        .testTarget(
+            name: "AWSVPNMenuBarTests",
+            dependencies: ["AWSVPNMenuBar", "AWSVPNMenuBarCore"],
+            path: "Tests/AWSVPNMenuBarTests"
+        ),
     ]
 )
