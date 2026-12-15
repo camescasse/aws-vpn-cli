@@ -15,7 +15,7 @@ RuntimeDirectory=aws-vpn-cli
 RuntimeDirectoryMode=0755
 
 # Least-privilege capabilities required for TUN, routing/netlink, DNS, and socket/profile access.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
 AmbientCapabilities=
 NoNewPrivileges=yes
 
