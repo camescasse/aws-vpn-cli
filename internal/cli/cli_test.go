@@ -50,11 +50,7 @@ func writeTestProfile(t *testing.T, dir, name string, extraLines ...string) stri
 
 func tempSocketPath(t *testing.T) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "d.sock")
-	if len(p) < 95 {
-		return p
-	}
-	dir, err := os.MkdirTemp("", "awsvpn-*")
+	dir, err := os.MkdirTemp("/tmp", "avc-cli-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}
@@ -1035,7 +1031,7 @@ func TestDispatchHelpVersionAndOfflineDaemon(t *testing.T) {
 		t.Fatalf("unknown command exit code = %d, want 2 (err=%v)", ExitCode(err), err)
 	}
 
-	missingSock := filepath.Join(t.TempDir(), "missing.sock")
+	missingSock := tempSocketPath(t)
 	err = RunWithContext(context.Background(), []string{"status", "--socket", missingSock}, nil, &stdout, &stderr)
 	if !errors.Is(err, ipc.ErrDaemonNotRunning) {
 		t.Fatalf("status against missing socket = %v, want ErrDaemonNotRunning", err)

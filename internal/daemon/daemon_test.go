@@ -1032,7 +1032,12 @@ func startTestDaemon(t *testing.T, server *mockOVPNServer, preSeedState func(sta
 	t.Helper()
 
 	dir := t.TempDir()
-	sockPath := filepath.Join(dir, "daemon.sock")
+	sockDir, err := os.MkdirTemp("/tmp", "avc-d-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "d.sock")
 	statePath := filepath.Join(dir, "state.json")
 
 	if preSeedState != nil {

@@ -183,6 +183,16 @@ func (m *mockHandler) subStats() (active int, unsubs int, intervals []time.Durat
 	return len(m.subs), m.unsubCount, cp
 }
 
+func shortSocketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "avc-ipc-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func startTestServer(t *testing.T, opts ServerOptions) (*Server, *Client, *mockHandler) {
 	t.Helper()
 
@@ -195,7 +205,7 @@ func startTestServer(t *testing.T, opts ServerOptions) (*Server, *Client, *mockH
 	}
 
 	if opts.SocketPath == "" {
-		opts.SocketPath = filepath.Join(t.TempDir(), "daemon.sock")
+		opts.SocketPath = filepath.Join(shortSocketDir(t), "d.sock")
 	}
 
 	srv, err := NewServer(opts)
@@ -736,7 +746,7 @@ func TestSSEAcceptHeaderAndExactWireFormat(t *testing.T) {
 
 func TestStaleSocketCleanupAndRegularFileProtection(t *testing.T) {
 	t.Run("stale_socket_cleaned_up", func(t *testing.T) {
-		sockPath := filepath.Join(t.TempDir(), "daemon.sock")
+		sockPath := filepath.Join(shortSocketDir(t), "d.sock")
 
 		// Create a real Unix socket and close it without unlinking to simulate a crashed daemon.
 		rawLn, err := net.Listen("unix", sockPath)
@@ -828,7 +838,7 @@ func TestStaleSocketCleanupAndRegularFileProtection(t *testing.T) {
 }
 
 func TestErrDaemonNotRunningWhenSocketAbsent(t *testing.T) {
-	missingSock := filepath.Join(t.TempDir(), "missing", "daemon.sock")
+	missingSock := filepath.Join(shortSocketDir(t), "missing", "d.sock")
 	client := NewClient(missingSock)
 	defer client.CloseIdleConnections()
 
@@ -855,7 +865,7 @@ func TestErrDaemonNotRunningWhenSocketAbsent(t *testing.T) {
 }
 
 func TestShutdownRemovesSocketAndClosesWatchers(t *testing.T) {
-	sockPath := filepath.Join(t.TempDir(), "sub", "daemon.sock")
+	sockPath := filepath.Join(shortSocketDir(t), "sub", "d.sock")
 	h := newMockHandler()
 	srv, err := NewServer(ServerOptions{
 		SocketPath: sockPath,
