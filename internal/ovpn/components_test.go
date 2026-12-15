@@ -2816,7 +2816,7 @@ func TestClampTCPMSS_IPv4AndIPv6(t *testing.T) {
 		opts := []byte{
 			1,                // single NOP -> MSS option starts at odd offset 1
 			2, 4, 0x05, 0xB4, // MSS = 1460 (straddles two 16-bit checksum words)
-			1, 1, 0,          // padding to 8 bytes
+			1, 1, 0, // padding to 8 bytes
 		}
 		pktV4 := buildIPv4TCPSYN(nil, 0x02, opts, nil)
 		ClampTCPMSS(pktV4, 1340)

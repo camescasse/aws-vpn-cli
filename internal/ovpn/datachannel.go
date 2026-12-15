@@ -28,9 +28,9 @@ func IsKeepalivePing(payload []byte) bool {
 
 // DataChannelKey handles AEAD encryption, decryption, and anti-replay for a single key_id.
 type DataChannelKey struct {
-	keyID     uint8
-	usePeerID bool
-	peerID    uint32
+	keyID      uint8
+	usePeerID  bool
+	peerID     uint32
 	cipherName string
 
 	encAEAD       cipher.AEAD
@@ -38,11 +38,11 @@ type DataChannelKey struct {
 	decAEAD       cipher.AEAD
 	decImplicitIV [8]byte
 
-	encMu     sync.Mutex
-	sendSeq   uint32
+	encMu   sync.Mutex
+	sendSeq uint32
 
-	decMu     sync.Mutex
-	replay    replayWindow
+	decMu  sync.Mutex
+	replay replayWindow
 }
 
 // NewDataChannelKey constructs a DataChannelKey for AES-256-GCM, AES-128-GCM, or CHACHA20-POLY1305.
@@ -99,10 +99,11 @@ func (k *DataChannelKey) CipherName() string { return k.cipherName }
 // Encrypt seals plaintext into an OpenVPN P_DATA_V2 (if peer-id is enabled) or P_DATA_V1 packet.
 //
 // Wire layout:
-//   P_DATA_V2: [opcode|keyID (1B)][peerID (3B)][packetID (4B)][tag (16B)][ciphertext]
-//              AAD = [opcode|keyID, peerID, packetID] (8 bytes)
-//   P_DATA_V1: [opcode|keyID (1B)][packetID (4B)][tag (16B)][ciphertext]
-//              AAD = [packetID] (4 bytes)
+//
+//	P_DATA_V2: [opcode|keyID (1B)][peerID (3B)][packetID (4B)][tag (16B)][ciphertext]
+//	           AAD = [opcode|keyID, peerID, packetID] (8 bytes)
+//	P_DATA_V1: [opcode|keyID (1B)][packetID (4B)][tag (16B)][ciphertext]
+//	           AAD = [packetID] (4 bytes)
 func (k *DataChannelKey) Encrypt(dst, plaintext []byte) ([]byte, error) {
 	k.encMu.Lock()
 	if k.sendSeq == 0xFFFFFFFF {

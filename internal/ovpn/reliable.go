@@ -22,45 +22,45 @@ const (
 )
 
 type reliableEntry struct {
-	packetID  uint32
-	opcode    uint8
-	payload   []byte
-	sentAt    time.Time
-	retryIn   time.Duration
-	attempts  int
+	packetID uint32
+	opcode   uint8
+	payload  []byte
+	sentAt   time.Time
+	retryIn  time.Duration
+	attempts int
 }
 
 // ReliableChannel implements OpenVPN's reliable control-channel framing, ACK tracking,
 // retransmission, and in-order byte-stream delivery for a single key_id handshake.
 // It implements net.Conn so Go's crypto/tls can run directly over it.
 type ReliableChannel struct {
-	keyID           uint8
-	localSID        SessionID
-	writePacket     func([]byte) error
-	baseRetransmit  time.Duration
-	maxRetransmit   time.Duration
-	maxAttempts     int
+	keyID          uint8
+	localSID       SessionID
+	writePacket    func([]byte) error
+	baseRetransmit time.Duration
+	maxRetransmit  time.Duration
+	maxAttempts    int
 
-	mu              sync.Mutex
-	remoteSID       SessionID
-	resetReceived   bool
-	nextSendID      uint32
-	nextRecvID      uint32
-	sendQueue       []*reliableEntry
-	pendingWrite    []*reliableEntry // Queued when sendQueue is at MaxInFlightControl.
-	recvReorder     map[uint32]*ControlPacket
-	pendingAcks     []uint32
-	readBuf         bytes.Buffer
-	readDeadline    time.Time
-	writeDeadline   time.Time
-	closed          bool
-	closeErr        error
+	mu            sync.Mutex
+	remoteSID     SessionID
+	resetReceived bool
+	nextSendID    uint32
+	nextRecvID    uint32
+	sendQueue     []*reliableEntry
+	pendingWrite  []*reliableEntry // Queued when sendQueue is at MaxInFlightControl.
+	recvReorder   map[uint32]*ControlPacket
+	pendingAcks   []uint32
+	readBuf       bytes.Buffer
+	readDeadline  time.Time
+	writeDeadline time.Time
+	closed        bool
+	closeErr      error
 
 	// Signal channels (buffered size 1) to wake blocked Read/Write/Reset waiters.
-	readSig   chan struct{}
-	writeSig  chan struct{}
-	resetSig  chan struct{}
-	closedCh  chan struct{}
+	readSig  chan struct{}
+	writeSig chan struct{}
+	resetSig chan struct{}
+	closedCh chan struct{}
 }
 
 // ReliableOptions configures a ReliableChannel.

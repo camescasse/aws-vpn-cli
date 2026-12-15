@@ -228,18 +228,18 @@ func TestStateAtomicRoundTrip(t *testing.T) {
 }
 
 type fakeRouteBackend struct {
-	gw              GatewayInfo
-	lookupErr       error
-	addHostErr      error
-	addIfaceErrAt   int // 1-based call count to fail; 0 = never
-	delHostErr      error
-	onAddHost       func(prefix netip.Prefix, gw GatewayInfo)
-	addedHosts      []netip.Prefix
-	deletedHosts    []netip.Prefix
-	addedIfaces     []netip.Prefix
-	deletedIfaces   []netip.Prefix
-	addIfaceCalls   int
-	lookupCalls     int
+	gw            GatewayInfo
+	lookupErr     error
+	addHostErr    error
+	addIfaceErrAt int // 1-based call count to fail; 0 = never
+	delHostErr    error
+	onAddHost     func(prefix netip.Prefix, gw GatewayInfo)
+	addedHosts    []netip.Prefix
+	deletedHosts  []netip.Prefix
+	addedIfaces   []netip.Prefix
+	deletedIfaces []netip.Prefix
+	addIfaceCalls int
+	lookupCalls   int
 }
 
 func (f *fakeRouteBackend) LookupDefaultGateway(dst netip.Addr) (GatewayInfo, error) {

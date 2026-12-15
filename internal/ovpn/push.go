@@ -64,13 +64,13 @@ func (p *PushConfig) TunnelMode() string {
 // Challenge represents a parsed OpenVPN CRV1 dynamic challenge (used by AWS Client VPN
 // for both SAML 2.0 browser redirects and Active Directory RADIUS MFA prompts).
 type Challenge struct {
-	Flags     string // e.g. "R", "R,E"
-	Echo      bool   // 'E' flag: echo user input
-	Response  bool   // 'R' flag: response required
-	StateID   string // Opaque server session/state ID to echo back in CRV1::<StateID>::<resp>
-	Username  string // Decoded username from base64 field (if present)
-	Text      string // SAML IdP URL (https://...) or MFA prompt text
-	Raw       string // Full raw CRV1 payload
+	Flags    string // e.g. "R", "R,E"
+	Echo     bool   // 'E' flag: echo user input
+	Response bool   // 'R' flag: response required
+	StateID  string // Opaque server session/state ID to echo back in CRV1::<StateID>::<resp>
+	Username string // Decoded username from base64 field (if present)
+	Text     string // SAML IdP URL (https://...) or MFA prompt text
+	Raw      string // Full raw CRV1 payload
 }
 
 // IsSAML reports whether this CRV1 challenge carries an HTTP(S) SAML redirect URL.
@@ -183,7 +183,7 @@ func (a *PushAccumulator) Build(defaultTopology string) (*PushConfig, error) {
 	}
 
 	var (
-		ifconfigArgs []string
+		ifconfigArgs  []string
 		pendingRoutes [][]string
 	)
 

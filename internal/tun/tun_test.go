@@ -250,12 +250,12 @@ type mockReadBatch struct {
 	err  error
 }
 
-func (m *mockWGTun) File() *os.File              { return nil }
-func (m *mockWGTun) MTU() (int, error)           { return 1500, nil }
-func (m *mockWGTun) Name() (string, error)       { return "mock0", nil }
-func (m *mockWGTun) Events() <-chan wgtun.Event  { return nil }
-func (m *mockWGTun) BatchSize() int              { return m.batchSize }
-func (m *mockWGTun) Close() error                { m.closed = true; return nil }
+func (m *mockWGTun) File() *os.File             { return nil }
+func (m *mockWGTun) MTU() (int, error)          { return 1500, nil }
+func (m *mockWGTun) Name() (string, error)      { return "mock0", nil }
+func (m *mockWGTun) Events() <-chan wgtun.Event { return nil }
+func (m *mockWGTun) BatchSize() int             { return m.batchSize }
+func (m *mockWGTun) Close() error               { m.closed = true; return nil }
 
 func (m *mockWGTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	if offset != PacketOffset {

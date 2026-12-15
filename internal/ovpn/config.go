@@ -85,11 +85,11 @@ type VerifyX509Name struct {
 type AuthMode string
 
 const (
-	AuthModeSAML        AuthMode = "saml"
-	AuthModeUserPass    AuthMode = "user-pass"
-	AuthModeMutualTLS   AuthMode = "mutual-tls"
-	AuthModeMutualSAML  AuthMode = "mutual-tls+saml"
-	AuthModeMutualUser  AuthMode = "mutual-tls+user-pass"
+	AuthModeSAML       AuthMode = "saml"
+	AuthModeUserPass   AuthMode = "user-pass"
+	AuthModeMutualTLS  AuthMode = "mutual-tls"
+	AuthModeMutualSAML AuthMode = "mutual-tls+saml"
+	AuthModeMutualUser AuthMode = "mutual-tls+user-pass"
 )
 
 // Config holds the parsed OpenVPN configuration tailored for AWS Client VPN.
@@ -101,13 +101,13 @@ type Config struct {
 	RemoteRandomHostname bool
 
 	// Cryptography & TLS
-	Cipher          string
-	DataCiphers     []string
-	CAPEM           []byte
-	CertPEM         []byte
-	KeyPEM          []byte
-	RemoteCertTLS   string // e.g. "server"
-	VerifyX509      *VerifyX509Name
+	Cipher        string
+	DataCiphers   []string
+	CAPEM         []byte
+	CertPEM       []byte
+	KeyPEM        []byte
+	RemoteCertTLS string // e.g. "server"
+	VerifyX509    *VerifyX509Name
 
 	// Authentication
 	AuthUserPass bool
@@ -199,11 +199,11 @@ var forbiddenScriptDirectives = map[string]struct{}{
 }
 
 var unsupportedDirectives = map[string]string{
-	"tls-auth":    "tls-auth is not used by AWS Client VPN and is unsupported",
-	"tls-crypt":   "tls-crypt is not used by AWS Client VPN and is unsupported",
+	"tls-auth":     "tls-auth is not used by AWS Client VPN and is unsupported",
+	"tls-crypt":    "tls-crypt is not used by AWS Client VPN and is unsupported",
 	"tls-crypt-v2": "tls-crypt-v2 is not used by AWS Client VPN and is unsupported",
-	"http-proxy":  "http-proxy is not supported",
-	"socks-proxy": "socks-proxy is not supported",
+	"http-proxy":   "http-proxy is not supported",
+	"socks-proxy":  "socks-proxy is not supported",
 }
 
 // ParseConfig parses an .ovpn configuration string. External file references for
@@ -224,11 +224,11 @@ func ParseConfig(raw string) (*Config, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	var (
-		inBlock    string
-		blockBuf   bytes.Buffer
-		lineNum    int
-		renegSet   bool
-		explicitP  bool
+		inBlock   string
+		blockBuf  bytes.Buffer
+		lineNum   int
+		renegSet  bool
+		explicitP bool
 	)
 
 	for scanner.Scan() {

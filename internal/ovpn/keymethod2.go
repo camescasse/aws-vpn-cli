@@ -25,10 +25,10 @@ const (
 	key2TotalBytes    = 256
 
 	// IV_PROTO bitmask flags (from OpenVPN ssl.h).
-	ivProtoDataV2        = 1 << 1 // 2: P_DATA_V2 support
-	ivProtoRequestPush   = 1 << 2 // 4: server may send PUSH_REPLY proactively
-	ivProtoTLSKeyExport  = 1 << 3 // 8: RFC 5705 TLS key material exporter
-	ivProtoCCExitNotify  = 1 << 7 // 128: control-channel EXIT notification
+	ivProtoDataV2       = 1 << 1 // 2: P_DATA_V2 support
+	ivProtoRequestPush  = 1 << 2 // 4: server may send PUSH_REPLY proactively
+	ivProtoTLSKeyExport = 1 << 3 // 8: RFC 5705 TLS key material exporter
+	ivProtoCCExitNotify = 1 << 7 // 128: control-channel EXIT notification
 )
 
 // KeySourceClient holds the client's Key Method 2 entropy.

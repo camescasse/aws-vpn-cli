@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Vet & Race Tests (Linux)
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+      - name: Cross-compile builds (Linux amd64/arm64, macOS arm64/amd64)
+        run: |
+          CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build ./cmd/aws-vpn-cli
+          CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build ./cmd/aws-vpn-cli
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./cmd/aws-vpn-cli
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ./cmd/aws-vpn-cli
+
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet, Build & Race Tests (macOS with CGO SystemConfiguration/IOKit)
+        run: |
+          CGO_ENABLED=1 go vet ./...
+          CGO_ENABLED=1 go build ./cmd/aws-vpn-cli
+          CGO_ENABLED=1 go test -race -count=1 ./...
