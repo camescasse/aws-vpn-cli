@@ -5,8 +5,11 @@ import SwiftUI
 ///
 /// `onAppear` and `onDisappear` are not reliable for a `MenuBarExtra` window, because
 /// the system can keep the view tree while the window is closed. SwiftUI also keeps a
-/// `TimelineView` active in a window that is not on screen. The window occlusion state
-/// gives the correct answer. It is also `false` while the screen is locked or asleep.
+/// `TimelineView` active in a window that is not on screen.
+///
+/// The source of truth is `NSWindow.isVisible`. The window occlusion state is not
+/// used, because it does not report a visible panel of an accessory app on macOS 26
+/// and later. Each window event below only starts a new read of `isVisible`.
 struct WindowVisibilityReader: NSViewRepresentable {
     let onChange: (Bool) -> Void
 
@@ -22,41 +25,63 @@ struct WindowVisibilityReader: NSViewRepresentable {
 
     final class VisibilityView: NSView {
         var onChange: ((Bool) -> Void)?
+
         private weak var observedWindow: NSWindow?
+        private var visibilityObservation: NSKeyValueObservation?
+
+        private static let windowEvents: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.willCloseNotification,
+        ]
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stopObserving()
             if let window {
                 observedWindow = window
-                NotificationCenter.default.addObserver(
-                    self,
-                    selector: #selector(occlusionStateDidChange),
-                    name: NSWindow.didChangeOcclusionStateNotification,
-                    object: window
-                )
+                // The observation block is not isolated to the main actor.
+                visibilityObservation = window.observe(\.isVisible) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in
+                        self?.report()
+                    }
+                }
+                for name in Self.windowEvents {
+                    NotificationCenter.default.addObserver(
+                        self,
+                        selector: #selector(windowEventDidOccur),
+                        name: name,
+                        object: window
+                    )
+                }
             }
-            // This method can run during a SwiftUI update. Report after the update.
-            DispatchQueue.main.async { [weak self] in
+            scheduleReport()
+        }
+
+        @objc private func windowEventDidOccur(_ notification: Notification) {
+            scheduleReport()
+        }
+
+        /// Reads the state in the next main loop turn. An event can arrive during a
+        /// SwiftUI update or before the window completes its change.
+        private func scheduleReport() {
+            Task { @MainActor [weak self] in
                 self?.report()
             }
         }
 
-        @objc private func occlusionStateDidChange(_ notification: Notification) {
-            report()
-        }
-
         private func report() {
-            onChange?(observedWindow?.occlusionState.contains(.visible) ?? false)
+            onChange?(observedWindow?.isVisible ?? false)
         }
 
         private func stopObserving() {
+            visibilityObservation?.invalidate()
+            visibilityObservation = nil
             guard let observedWindow else { return }
-            NotificationCenter.default.removeObserver(
-                self,
-                name: NSWindow.didChangeOcclusionStateNotification,
-                object: observedWindow
-            )
+            for name in Self.windowEvents {
+                NotificationCenter.default.removeObserver(self, name: name, object: observedWindow)
+            }
             self.observedWindow = nil
         }
     }
