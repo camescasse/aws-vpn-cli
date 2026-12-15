@@ -27,6 +27,7 @@ sudo install -Dm755 aws-vpn-cli /usr/local/bin/aws-vpn-cli
 
 # macOS (CGO enabled for SystemConfiguration & IOKit frameworks)
 CGO_ENABLED=1 go build -trimpath -o aws-vpn-cli ./cmd/aws-vpn-cli
+sudo install -d -m 0755 /usr/local/bin
 sudo install -m 755 aws-vpn-cli /usr/local/bin/aws-vpn-cli
 ```
 
@@ -92,8 +93,15 @@ aws-vpn-cli profiles [--dir <path>] [--json]
 # Connect (opens your default browser for SAML or prompts for AD/MFA credentials)
 aws-vpn-cli up prod
 aws-vpn-cli up ./corp.ovpn --replace --dns-domain corp.internal
+aws-vpn-cli up prod --no-dns              # keep host DNS untouched
 aws-vpn-cli up prod --no-browser          # print SAML URL without launching browser
 aws-vpn-cli up prod --detach              # return immediately after starting session
+
+# Per-profile defaults (~/.config/aws-vpn-cli/config.json)
+aws-vpn-cli config show [prod]
+aws-vpn-cli config set prod --dns-domain corp.internal --dns-domain prod.aws
+aws-vpn-cli config set prod --no-dns=true
+aws-vpn-cli config unset prod --dns-domains
 
 # Show status (human-readable or JSON)
 aws-vpn-cli status
@@ -145,6 +153,27 @@ Add a `custom/vpn` module to `~/.config/waybar/config.jsonc`:
 ```
 
 CSS classes emitted by `watch --waybar`: `connected`, `connected-full`, `connecting`, `awaiting-auth`, `reconnecting`, `disconnected`, and `offline`.
+
+## macOS Menu Bar App (SwiftUI)
+
+A zero-dependency native macOS 13+ SwiftUI `MenuBarExtra` app lives in `macos/AWSVPNMenuBar/`. It connects directly to `/var/run/aws-vpn-cli/daemon.sock` over HTTP/1.1 NDJSON (no FFI, no `NEPacketTunnelProvider`), dynamically discovers `~/.vpn/*.ovpn`, automatically opens SAML `auth_url` in your browser, and shows live state, tunnel mode, and rx/tx counters.
+
+```bash
+cd macos/AWSVPNMenuBar
+swift test
+./scripts/build-app.sh --install   # builds & installs ~/Applications/AWSVPNMenuBar.app
+open ~/Applications/AWSVPNMenuBar.app
+```
+
+## Testing
+
+```bash
+# Unit & full-matrix mock-server test suite
+go test -race -count=1 ./...
+
+# Real upstream OpenVPN server interop suite (requires `openvpn` in PATH, runs unprivileged with `--dev null`)
+go test -tags=interop -race -count=1 -v ./internal/ovpn
+```
 
 ## Unix Socket IPC Contract (`/v1/*`)
 

@@ -19,6 +19,12 @@ jobs:
         run: |
           go vet ./...
           go test -race -count=1 ./...
+      - name: Install OpenVPN & Run Real-OpenVPN Interop Tests (Linux)
+        run: |
+          sudo apt-get update && sudo apt-get install -y openvpn
+          openvpn --version
+          go vet -tags=interop ./internal/ovpn
+          go test -tags=interop -race -count=1 -v ./internal/ovpn
       - name: Cross-compile builds (Linux amd64/arm64, macOS arm64/amd64)
         run: |
           CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build ./cmd/aws-vpn-cli

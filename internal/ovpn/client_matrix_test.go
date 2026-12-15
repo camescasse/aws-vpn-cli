@@ -3722,3 +3722,99 @@ auth-federate
 		t.Fatalf("goroutine leak detected: before=%d after=%d", baseline, runtime.NumGoroutine())
 	})
 }
+
+func TestClientMatrix_PostConnectPushReply_RenewsAuthToken(t *testing.T) {
+	pki := newMockPKI(t, mockPKIOptions{})
+	rawOVPN := buildOVPNProfile(`
+client
+dev tun
+proto udp
+remote 198.51.100.209 443
+remote-cert-tls server
+auth-user-pass
+reneg-sec 0
+`, pki.caPEM, nil, nil)
+
+	cfg, err := ParseConfig(rawOVPN)
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %v", err)
+	}
+
+	const initialToken = "SESS_ID_initial_token_v0"
+	const renewedToken = "SESS_ID_renewed_token_v1"
+	const renewedUser = "renewed-bob@corp.internal"
+	renewedUserB64 := base64.StdEncoding.EncodeToString([]byte(renewedUser))
+
+	srv := newMockAWSServer(t, mockServerConfig{
+		PKI:          pki,
+		AuthMode:     mockAuthAD,
+		ExpectedUser: "bob@corp.internal",
+		ExpectedPass: "initial-pass",
+		Cipher:       "AES-256-GCM",
+		UsePeerID:    true,
+		PeerID:       21,
+		PushReplies: []string{
+			fmt.Sprintf("PUSH_REPLY,topology subnet,ifconfig 10.145.0.2 255.255.255.0,route-gateway 10.145.0.1,peer-id 21,cipher AES-256-GCM,auth-token %s", initialToken),
+		},
+	})
+
+	client, err := NewClient(ClientOptions{
+		Config:        cfg,
+		Credentials:   Credentials{Username: "bob@corp.internal", Password: "initial-pass"},
+		Dialer:        srv.Dial,
+		HandshakeWait: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := client.Connect(ctx); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+
+	// First soft-reset uses the initial pushed auth-token.
+	if err := client.Renegotiate(ctx); err != nil {
+		t.Fatalf("first Renegotiate failed: %v", err)
+	}
+
+	// Simulate OpenVPN --auth-gen-token pushing a refreshed auth-token post-connect.
+	if err := srv.ActiveConn().SendControlMessage(fmt.Sprintf("PUSH_REPLY,auth-token %s,auth-token-user %s", renewedToken, renewedUserB64)); err != nil {
+		t.Fatalf("SendControlMessage(renewed PUSH_REPLY) failed: %v", err)
+	}
+
+	// Wait for controlMessageLoop to ingest the refreshed auth-token.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		client.mu.Lock()
+		gotTok := client.authToken
+		client.mu.Unlock()
+		if gotTok == renewedToken {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Second soft-reset must transmit the renewed auth-token and renewed user.
+	if err := client.Renegotiate(ctx); err != nil {
+		t.Fatalf("second Renegotiate failed: %v", err)
+	}
+	assertEchoPacket(t, client, makeTestIPv4UDP([]byte("after-token-renewal")))
+
+	km2s := srv.ReceivedKM2()
+	if len(km2s) != 3 {
+		t.Fatalf("expected 3 KM2 exchanges, got %d", len(km2s))
+	}
+	if km2s[1].Password != initialToken {
+		t.Errorf("km2[1].Password = %q, want %q", km2s[1].Password, initialToken)
+	}
+	if km2s[2].Password != renewedToken {
+		t.Errorf("km2[2].Password = %q, want %q", km2s[2].Password, renewedToken)
+	}
+	if km2s[2].Username != renewedUser {
+		t.Errorf("km2[2].Username = %q, want %q", km2s[2].Username, renewedUser)
+	}
+}

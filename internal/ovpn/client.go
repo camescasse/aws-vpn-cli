@@ -69,20 +69,22 @@ type Stats struct {
 
 // Client implements a full pure-Go OpenVPN client tailored for AWS Client VPN.
 type Client struct {
-	cfg           *Config
-	creds         Credentials
-	authHandler   AuthHandler
-	samlPort      uint16
-	version       string
-	resolver      Resolver
-	dialer        func(ctx context.Context, ep ResolvedEndpoint) (PacketTransport, error)
-	handshakeWait time.Duration
-	onStateChange func(stage string)
-	onBanner      func(msg string)
-	onRenegotiate func(keyID uint8)
-	onDebug       func(msg string)
-	debugRxCount  atomic.Uint32
-	debugTxCount  atomic.Uint32
+	cfg             *Config
+	creds           Credentials
+	authHandler     AuthHandler
+	samlPort        uint16
+	version         string
+	resolver        Resolver
+	dialer          func(ctx context.Context, ep ResolvedEndpoint) (PacketTransport, error)
+	handshakeWait   time.Duration
+	onStateChange   func(stage string)
+	onBanner        func(msg string)
+	onRenegotiate   func(keyID uint8)
+	onDebug         func(msg string)
+	peerInfoFn      func(cfg *Config, version string) string // Optional internal override for tests.
+	debugRxCount    atomic.Uint32
+	debugRxErrCount atomic.Uint32
+	debugTxCount    atomic.Uint32
 
 	mu              sync.Mutex
 	endpoint        ResolvedEndpoint
@@ -597,7 +599,7 @@ func (c *Client) runHandshakeAttempt(ctx context.Context, ep ResolvedEndpoint, u
 		return nil, err
 	}
 	localOpts := BuildLocalOptions(c.cfg, ep)
-	peerInfo := BuildPeerInfo(c.cfg, c.version)
+	peerInfo := c.buildPeerInfo()
 
 	var km2Payload []byte
 	if c.cfg.AuthFederate {
@@ -858,7 +860,7 @@ func (c *Client) handleDataPacket(keyID uint8, raw []byte) {
 	dcKey := c.dataKeys[keyID&0x07]
 	c.mu.Unlock()
 	if dcKey == nil {
-		if c.onDebug != nil && c.debugRxCount.Add(1) <= 5 {
+		if c.onDebug != nil && c.debugRxErrCount.Add(1) <= 10 {
 			op, _, _ := PeekHeader(raw)
 			c.onDebug(fmt.Sprintf("rx data packet dropped (no key): opcode=%d key_id=%d wire_len=%d", op, keyID, len(raw)))
 		}
@@ -867,7 +869,7 @@ func (c *Client) handleDataPacket(keyID uint8, raw []byte) {
 
 	plain, err := dcKey.Decrypt(nil, raw)
 	if err != nil {
-		if c.onDebug != nil && c.debugRxCount.Add(1) <= 5 {
+		if c.onDebug != nil && c.debugRxErrCount.Add(1) <= 10 {
 			op, _, _ := PeekHeader(raw)
 			c.onDebug(fmt.Sprintf("rx data packet decrypt failed: opcode=%d key_id=%d wire_len=%d err=%v", op, keyID, len(raw), err))
 		}
@@ -1010,7 +1012,7 @@ func (c *Client) performSoftReset(ctx context.Context, newKeyID uint8, serverIni
 		return err
 	}
 	localOpts := BuildLocalOptions(c.cfg, ep)
-	peerInfo := BuildPeerInfo(c.cfg, c.version)
+	peerInfo := c.buildPeerInfo()
 
 	var km2Payload []byte
 	if c.cfg.AuthFederate {
@@ -1078,6 +1080,7 @@ func (c *Client) performSoftReset(ctx context.Context, newKeyID uint8, serverIni
 }
 
 func (c *Client) controlMessageLoop(ctx context.Context, keyID uint8, r *bufio.Reader) {
+	var pushAcc PushAccumulator
 	for {
 		msg, err := readControlMessage(r)
 		if err != nil {
@@ -1085,6 +1088,9 @@ func (c *Client) controlMessageLoop(ctx context.Context, keyID uint8, r *bufio.R
 			c.mu.Lock()
 			isActive := c.activeKeyID == keyID && !c.closed
 			c.mu.Unlock()
+			if c.onDebug != nil && isActive && ctx.Err() == nil {
+				c.onDebug(fmt.Sprintf("controlMessageLoop key_id=%d exited with err: %v", keyID, err))
+			}
 			if !isActive || ctx.Err() != nil {
 				return
 			}
@@ -1104,6 +1110,39 @@ func (c *Client) controlMessageLoop(ctx context.Context, keyID uint8, r *bufio.R
 		case strings.HasPrefix(msg, "AUTH_FAILED"):
 			c.shutdown(fmt.Errorf("%w: %s", ErrAuthFailed, msg))
 			return
+		case strings.HasPrefix(msg, "PUSH_REPLY"):
+			if c.onDebug != nil {
+				c.onDebug(fmt.Sprintf("rx control key_id=%d: PUSH_REPLY len=%d", keyID, len(msg)))
+			}
+			done, err := pushAcc.AddPushReply(msg)
+			if err != nil {
+				pushAcc = PushAccumulator{}
+				continue
+			}
+			if done {
+				upd, err := pushAcc.Build(c.cfg.Topology)
+				pushAcc = PushAccumulator{}
+				if err == nil {
+					if upd.AuthToken != "" || upd.AuthTokenUser != "" {
+						c.mu.Lock()
+						if upd.AuthToken != "" {
+							c.authToken = upd.AuthToken
+						}
+						if upd.AuthTokenUser != "" {
+							c.authTokenUser = upd.AuthTokenUser
+						}
+						c.mu.Unlock()
+						if c.onDebug != nil {
+							c.onDebug(fmt.Sprintf("updated auth-token on key_id=%d (token_len=%d)", keyID, len(upd.AuthToken)))
+						}
+					}
+					for _, banner := range upd.Banners {
+						if c.onBanner != nil {
+							c.onBanner(banner)
+						}
+					}
+				}
+			}
 		case strings.HasPrefix(msg, "INFO_PRE,") || strings.HasPrefix(msg, "INFO,"):
 			banner := msg[strings.IndexByte(msg, ',')+1:]
 			if c.onBanner != nil && banner != "" {
@@ -1182,6 +1221,13 @@ func (c *Client) emitState(stage string) {
 	if c.onStateChange != nil {
 		c.onStateChange(stage)
 	}
+}
+
+func (c *Client) buildPeerInfo() string {
+	if c.peerInfoFn != nil {
+		return c.peerInfoFn(c.cfg, c.version)
+	}
+	return BuildPeerInfo(c.cfg, c.version)
 }
 
 func readControlMessage(r *bufio.Reader) (string, error) {
