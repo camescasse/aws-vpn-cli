@@ -543,12 +543,33 @@ func (c *Controller) publishSessionStatus(sess *vpnSession, mutate func(*ipc.Sta
 	}
 
 	sess.mu.Lock()
+	prevState := sess.status.State
 	next := cloneStatus(sess.status)
 	mutate(&next)
 	sess.status = cloneStatus(next)
 	sess.mu.Unlock()
 
 	published := c.hub.Publish(next)
+	if next.State != prevState {
+		if next.LastError != "" {
+			c.logger.Warn("vpn session state changed",
+				"session_id", sess.id,
+				"profile", next.Profile,
+				"state", next.State,
+				"server_ip", next.ServerIP,
+				"error", next.LastError,
+			)
+		} else {
+			c.logger.Info("vpn session state changed",
+				"session_id", sess.id,
+				"profile", next.Profile,
+				"state", next.State,
+				"server_ip", next.ServerIP,
+				"tunnel_ip", next.TunnelIP,
+				"tunnel_mode", next.TunnelMode,
+			)
+		}
+	}
 	return published, true
 }
 

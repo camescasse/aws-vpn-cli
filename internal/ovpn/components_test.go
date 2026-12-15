@@ -1757,6 +1757,52 @@ func TestKeyMethod2_ClientAndServerWireRoundTrip(t *testing.T) {
 			t.Error("expected error for OpenVPN string missing NUL terminator")
 		}
 	})
+
+	t.Run("aws_extended_key_method_2_wire_format", func(t *testing.T) {
+		ks, err := NewKeySourceClient()
+		if err != nil {
+			t.Fatalf("NewKeySourceClient: %v", err)
+		}
+		options := "V4,dev-type tun,cipher AES-256-GCM,key-method 2,tls-client"
+		// Exceeds uint16 max (65535) to verify 4-byte uint32 AWS framing supports huge SAML assertions.
+		bigSAML := "CRV1::sid-123::" + strings.Repeat("SAML", 18000)
+		peerInfo := "IV_VER=2.6.0\n"
+
+		raw, err := MarshalKeyMethod2ClientAWS(ks, options, "N/A", bigSAML, peerInfo)
+		if err != nil {
+			t.Fatalf("MarshalKeyMethod2ClientAWS failed: %v", err)
+		}
+
+		// Bytes [0:4] must equal total message length in little-endian (matching AWS OpenVPN ssl.c memcpy).
+		gotLen := binary.LittleEndian.Uint32(raw[0:4])
+		if int(gotLen) != len(raw) {
+			t.Fatalf("header LE length = %d, want %d", gotLen, len(raw))
+		}
+		if raw[4] != keyMethod2 {
+			t.Fatalf("key_method = %d, want 2", raw[4])
+		}
+
+		r := bytes.NewReader(raw[5+48+32+32:])
+		gotOpts, err := readOVPNString32(r)
+		if err != nil || gotOpts != options {
+			t.Fatalf("options = (%q, %v), want %q", gotOpts, err, options)
+		}
+		gotUser, err := readOVPNString32(r)
+		if err != nil || gotUser != "N/A" {
+			t.Fatalf("user = (%q, %v), want N/A", gotUser, err)
+		}
+		gotPass, err := readOVPNString32(r)
+		if err != nil || gotPass != bigSAML {
+			t.Fatalf("password mismatch (got len %d, err=%v; want len %d)", len(gotPass), err, len(bigSAML))
+		}
+		gotPeer, err := readOVPNString32(r)
+		if err != nil || gotPeer != peerInfo {
+			t.Fatalf("peerInfo = (%q, %v), want %q", gotPeer, err, peerInfo)
+		}
+		if r.Len() != 0 {
+			t.Errorf("unexpected %d trailing bytes", r.Len())
+		}
+	})
 }
 
 func TestDeriveKeysPRF(t *testing.T) {

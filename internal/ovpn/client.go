@@ -590,7 +590,12 @@ func (c *Client) runHandshakeAttempt(ctx context.Context, ep ResolvedEndpoint, u
 	localOpts := BuildLocalOptions(c.cfg, ep)
 	peerInfo := BuildPeerInfo(c.cfg, c.version)
 
-	km2Payload, err := MarshalKeyMethod2Client(clientKS, localOpts, username, password, peerInfo)
+	var km2Payload []byte
+	if c.cfg.AuthFederate {
+		km2Payload, err = MarshalKeyMethod2ClientAWS(clientKS, localOpts, username, password, peerInfo)
+	} else {
+		km2Payload, err = MarshalKeyMethod2Client(clientKS, localOpts, username, password, peerInfo)
+	}
 	if err != nil {
 		stopWatch()
 		abortAttempt()
@@ -972,7 +977,12 @@ func (c *Client) performSoftReset(ctx context.Context, newKeyID uint8, serverIni
 	localOpts := BuildLocalOptions(c.cfg, ep)
 	peerInfo := BuildPeerInfo(c.cfg, c.version)
 
-	km2Payload, err := MarshalKeyMethod2Client(clientKS, localOpts, user, pass, peerInfo)
+	var km2Payload []byte
+	if c.cfg.AuthFederate {
+		km2Payload, err = MarshalKeyMethod2ClientAWS(clientKS, localOpts, user, pass, peerInfo)
+	} else {
+		km2Payload, err = MarshalKeyMethod2Client(clientKS, localOpts, user, pass, peerInfo)
+	}
 	if err != nil {
 		return err
 	}

@@ -893,31 +893,63 @@ func readClientKM2(r io.Reader) (ovpn.KeySourceClient, string, string, error) {
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return ovpn.KeySourceClient{}, "", "", err
 	}
+	awsLen := binary.LittleEndian.Uint32(hdr[0:4])
+	awsExtended := awsLen != 0
+
+	bodyReader := r
+	if awsExtended {
+		rest := make([]byte, awsLen-5)
+		if _, err := io.ReadFull(r, rest); err != nil {
+			return ovpn.KeySourceClient{}, "", "", err
+		}
+		bodyReader = bytes.NewReader(rest)
+	}
+
 	var ks ovpn.KeySourceClient
-	if _, err := io.ReadFull(r, ks.PreMaster[:]); err != nil {
+	if _, err := io.ReadFull(bodyReader, ks.PreMaster[:]); err != nil {
 		return ks, "", "", err
 	}
-	if _, err := io.ReadFull(r, ks.Random1[:]); err != nil {
+	if _, err := io.ReadFull(bodyReader, ks.Random1[:]); err != nil {
 		return ks, "", "", err
 	}
-	if _, err := io.ReadFull(r, ks.Random2[:]); err != nil {
+	if _, err := io.ReadFull(bodyReader, ks.Random2[:]); err != nil {
 		return ks, "", "", err
 	}
-	if _, err := readLenPrefixedString(r); err != nil { // options
+	readStr := readLenPrefixedString
+	if awsExtended {
+		readStr = readLenPrefixedString32
+	}
+	if _, err := readStr(bodyReader); err != nil { // options
 		return ks, "", "", err
 	}
-	user, err := readLenPrefixedString(r)
+	user, err := readStr(bodyReader)
 	if err != nil {
 		return ks, "", "", err
 	}
-	pass, err := readLenPrefixedString(r)
+	pass, err := readStr(bodyReader)
 	if err != nil {
 		return ks, "", "", err
 	}
-	if _, err := readLenPrefixedString(r); err != nil { // peer_info
+	if _, err := readStr(bodyReader); err != nil { // peer_info
 		return ks, "", "", err
 	}
 	return ks, user, pass, nil
+}
+
+func readLenPrefixedString32(r io.Reader) (string, error) {
+	var lb [4]byte
+	if _, err := io.ReadFull(r, lb[:]); err != nil {
+		return "", err
+	}
+	n := binary.BigEndian.Uint32(lb[:])
+	if n == 0 {
+		return "", nil
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(buf), "\x00"), nil
 }
 
 func writeServerKM2(w io.Writer, ks ovpn.KeySourceServer) error {

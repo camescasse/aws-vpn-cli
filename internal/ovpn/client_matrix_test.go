@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -964,12 +965,13 @@ func (rc *mockServerReliable) SetWriteDeadline(t time.Time) error {
 // ============================================================================
 
 type mockClientKM2 struct {
-	KeyID     uint8
-	KeySource KeySourceClient
-	Options   string
-	Username  string
-	Password  string
-	PeerInfo  string
+	KeyID       uint8
+	KeySource   KeySourceClient
+	Options     string
+	Username    string
+	Password    string
+	PeerInfo    string
+	AWSExtended bool
 }
 
 func readKeyMethod2Client(r io.Reader, keyID uint8) (*mockClientKM2, error) {
@@ -980,28 +982,55 @@ func readKeyMethod2Client(r io.Reader, keyID uint8) (*mockClientKM2, error) {
 	if header[4]&keyMethodMask != keyMethod2 {
 		return nil, fmt.Errorf("unsupported client key method %d", header[4]&keyMethodMask)
 	}
-	out := &mockClientKM2{KeyID: keyID}
-	if _, err := io.ReadFull(r, out.KeySource.PreMaster[:]); err != nil {
+
+	awsLen := binary.LittleEndian.Uint32(header[0:4])
+	awsExtended := awsLen != 0
+
+	bodyReader := r
+	var bodyBuf *bytes.Reader
+	if awsExtended {
+		if awsLen < 5+48+32+32+16 || awsLen > (1<<19) {
+			return nil, fmt.Errorf("invalid AWS extended km2 length %d", awsLen)
+		}
+		rest := make([]byte, awsLen-5)
+		if _, err := io.ReadFull(r, rest); err != nil {
+			return nil, fmt.Errorf("read AWS extended km2 body (%d bytes): %w", len(rest), err)
+		}
+		bodyBuf = bytes.NewReader(rest)
+		bodyReader = bodyBuf
+	}
+
+	out := &mockClientKM2{KeyID: keyID, AWSExtended: awsExtended}
+	if _, err := io.ReadFull(bodyReader, out.KeySource.PreMaster[:]); err != nil {
 		return nil, fmt.Errorf("read client pre_master: %w", err)
 	}
-	if _, err := io.ReadFull(r, out.KeySource.Random1[:]); err != nil {
+	if _, err := io.ReadFull(bodyReader, out.KeySource.Random1[:]); err != nil {
 		return nil, fmt.Errorf("read client random1: %w", err)
 	}
-	if _, err := io.ReadFull(r, out.KeySource.Random2[:]); err != nil {
+	if _, err := io.ReadFull(bodyReader, out.KeySource.Random2[:]); err != nil {
 		return nil, fmt.Errorf("read client random2: %w", err)
 	}
+
+	readStr := readOVPNString
+	if awsExtended {
+		readStr = readOVPNString32
+	}
+
 	var err error
-	if out.Options, err = readOVPNString(r); err != nil {
+	if out.Options, err = readStr(bodyReader); err != nil {
 		return nil, fmt.Errorf("read client options: %w", err)
 	}
-	if out.Username, err = readOVPNString(r); err != nil {
+	if out.Username, err = readStr(bodyReader); err != nil {
 		return nil, fmt.Errorf("read client username: %w", err)
 	}
-	if out.Password, err = readOVPNString(r); err != nil {
+	if out.Password, err = readStr(bodyReader); err != nil {
 		return nil, fmt.Errorf("read client password: %w", err)
 	}
-	if out.PeerInfo, err = readOVPNString(r); err != nil {
+	if out.PeerInfo, err = readStr(bodyReader); err != nil {
 		return nil, fmt.Errorf("read client peer_info: %w", err)
+	}
+	if bodyBuf != nil && bodyBuf.Len() != 0 {
+		return nil, fmt.Errorf("AWS extended km2 had %d trailing unread bytes", bodyBuf.Len())
 	}
 	return out, nil
 }
@@ -1569,6 +1598,9 @@ func (c *mockServerConn) evaluateAuth(km2 *mockClientKM2) (action string, reply 
 		return "allow", ""
 
 	case mockAuthSAML:
+		if !km2.AWSExtended {
+			return "reject", "AUTH_FAILED,AWS SAML requires extended Key Method 2 framing"
+		}
 		expectedACS := fmt.Sprintf("ACS::%d", cfg.ExpectedSAMLPort)
 		if km2.Username == "N/A" && km2.Password == expectedACS {
 			c.server.mu.Lock()

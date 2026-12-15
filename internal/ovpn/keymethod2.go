@@ -125,31 +125,54 @@ func BuildPeerInfo(cfg *Config, versionStr string) string {
 	return b.String()
 }
 
-// MarshalKeyMethod2Client serializes the client Key Method 2 payload to send over TLS.
+// MarshalKeyMethod2Client serializes the standard OpenVPN client Key Method 2 payload
+// (leading uint32(0) + uint16 big-endian string length prefixes).
 func MarshalKeyMethod2Client(ks KeySourceClient, options, username, password, peerInfo string) ([]byte, error) {
-	var buf bytes.Buffer
-	buf.Grow(4 + 1 + 48 + 32 + 32 + len(options) + len(username) + len(password) + len(peerInfo) + 16)
+	return marshalKeyMethod2Client(ks, options, username, password, peerInfo, false)
+}
 
-	// Leading uint32(0) + key_method(2).
+// MarshalKeyMethod2ClientAWS serializes the AWS Client VPN extended Key Method 2 payload
+// required for SAML federated authentication (large CRV1 SAMLResponse assertions > 2 KiB).
+// Matches AWS's patched OpenVPN ssl.c:
+//   - options, username, password, peer_info use 4-byte big-endian uint32 length prefixes
+//   - bytes [0:4] contain the total message length as a little-endian uint32.
+func MarshalKeyMethod2ClientAWS(ks KeySourceClient, options, username, password, peerInfo string) ([]byte, error) {
+	return marshalKeyMethod2Client(ks, options, username, password, peerInfo, true)
+}
+
+func marshalKeyMethod2Client(ks KeySourceClient, options, username, password, peerInfo string, awsExtended bool) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(4 + 1 + 48 + 32 + 32 + len(options) + len(username) + len(password) + len(peerInfo) + 32)
+
+	// Placeholder 4-byte prefix (0 for standard OpenVPN, total LE length for AWS extended) + key_method(2).
 	buf.Write([]byte{0, 0, 0, 0, keyMethod2})
 	buf.Write(ks.PreMaster[:])
 	buf.Write(ks.Random1[:])
 	buf.Write(ks.Random2[:])
 
-	if err := writeOVPNString(&buf, options); err != nil {
+	writeStr := writeOVPNString
+	if awsExtended {
+		writeStr = writeOVPNString32
+	}
+
+	if err := writeStr(&buf, options); err != nil {
 		return nil, fmt.Errorf("write options: %w", err)
 	}
-	if err := writeOVPNString(&buf, username); err != nil {
+	if err := writeStr(&buf, username); err != nil {
 		return nil, fmt.Errorf("write username: %w", err)
 	}
-	if err := writeOVPNString(&buf, password); err != nil {
+	if err := writeStr(&buf, password); err != nil {
 		return nil, fmt.Errorf("write password: %w", err)
 	}
-	if err := writeOVPNString(&buf, peerInfo); err != nil {
+	if err := writeStr(&buf, peerInfo); err != nil {
 		return nil, fmt.Errorf("write peer_info: %w", err)
 	}
 
-	return buf.Bytes(), nil
+	out := buf.Bytes()
+	if awsExtended {
+		binary.LittleEndian.PutUint32(out[0:4], uint32(len(out)))
+	}
+	return out, nil
 }
 
 // ReadKeyMethod2Server parses the server's Key Method 2 payload from the TLS stream.
@@ -309,6 +332,23 @@ func writeOVPNString(w *bytes.Buffer, s string) error {
 	return nil
 }
 
+func writeOVPNString32(w *bytes.Buffer, s string) error {
+	if len(s) == 0 {
+		w.Write([]byte{0, 0, 0, 0})
+		return nil
+	}
+	totalLen := len(s) + 1 // includes NUL terminator
+	if totalLen > (1 << 18) {
+		return fmt.Errorf("string length %d exceeds AWS Client VPN 256 KiB limit", totalLen)
+	}
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(totalLen))
+	w.Write(lenBuf[:])
+	w.WriteString(s)
+	w.WriteByte(0)
+	return nil
+}
+
 func readOVPNString(r io.Reader) (string, error) {
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
@@ -324,6 +364,28 @@ func readOVPNString(r io.Reader) (string, error) {
 	}
 	if buf[len(buf)-1] != 0 {
 		return "", errors.New("openvpn string missing NUL terminator")
+	}
+	return string(buf[:len(buf)-1]), nil
+}
+
+func readOVPNString32(r io.Reader) (string, error) {
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		return "", err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n == 0 {
+		return "", nil
+	}
+	if n > (1 << 18) {
+		return "", fmt.Errorf("aws openvpn string length %d exceeds 256 KiB limit", n)
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return "", err
+	}
+	if buf[len(buf)-1] != 0 {
+		return "", errors.New("aws openvpn string missing NUL terminator")
 	}
 	return string(buf[:len(buf)-1]), nil
 }
