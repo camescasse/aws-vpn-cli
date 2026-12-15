@@ -1378,6 +1378,7 @@ func TestInterop_LiveKeyRenegotiation_SoftReset(t *testing.T) {
 	pki := newInteropPKI(t, interopPKIOptions{})
 
 	t.Run("ClientInitiated_Renegotiate", func(t *testing.T) {
+		t.Parallel()
 		srv := startInteropServer(t, pki, interopServerOpts{
 			Proto:    "udp4",
 			BindAddr: "127.0.0.1",
@@ -1498,6 +1499,7 @@ func TestInterop_LiveKeyRenegotiation_SoftReset(t *testing.T) {
 	})
 
 	t.Run("ServerInitiated_RenegSec3", func(t *testing.T) {
+		t.Parallel()
 		srv := startInteropServer(t, pki, interopServerOpts{
 			Proto:    "udp4",
 			BindAddr: "127.0.0.1",
@@ -1607,6 +1609,7 @@ func TestInterop_LiveKeyRenegotiation_SoftReset(t *testing.T) {
 	})
 
 	t.Run("AuthGenToken_RenewalAcrossSoftResets", func(t *testing.T) {
+		t.Parallel()
 		verifyScript := filepath.Join(t.TempDir(), "verify-token-auth.sh")
 		scriptBody := `#!/bin/sh
 if [ "$username" = "bob" ] && [ "$password" = "initial-secret-pw" ]; then
@@ -1629,9 +1632,15 @@ exit 1
 				fmt.Sprintf("auth-user-pass-verify %s via-env", verifyScript),
 				"verify-client-cert none",
 				"username-as-common-name",
-				"hand-window 1",
+				"hand-window 2",
 				"auth-gen-token 300",
-				"reneg-sec 4",
+				// OpenVPN's resend_auth_token_renegotiation() intentionally omits
+				// reschedule_multi_process(), so if soft-reset #1 lands near a wall-clock
+				// second boundary and misses TLS_MULTI_HORIZON (2s), the renewed
+				// PUSH_REPLY,auth-token waits up to TLS_MULTI_REFRESH (15s) to flush.
+				// Use reneg-sec 17 (> 15s) so renewal always flushes before soft-reset #2,
+				// while the initial token still expires at 2*reneg-sec (34s).
+				"reneg-sec 17",
 				"ping 1",
 				"ping-restart 20",
 				`push "ping 1"`,
@@ -1676,7 +1685,7 @@ exit 1
 		}
 		defer client.Close()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
 		push, err := client.Connect(ctx)
@@ -1689,7 +1698,7 @@ exit 1
 		initialToken := push.AuthToken
 
 		// Wait for 2 consecutive server-initiated key rotations (key_id 0 -> 1 -> 2)
-		// spanning ~8s (>= 2*reneg-sec token renewal window), proving our client ingests
+		// spanning ~34s (>= 2*reneg-sec token renewal window), proving our client ingests
 		// renewed post-connect PUSH_REPLY auth-token messages across soft-reset cycles.
 		for wantKID := uint8(1); wantKID <= 2; wantKID++ {
 			select {
@@ -1703,7 +1712,7 @@ exit 1
 				client.mu.Unlock()
 				t.Fatalf("client exited during auth-token renegotiation #%d: %v\nauthToken=%s\ndebug=%v\ncontrol_trace:\n%s",
 					wantKID, client.Err(), tok, dbg.Snapshot(), spy.TraceSnapshot())
-			case <-time.After(10 * time.Second):
+			case <-time.After(25 * time.Second):
 				t.Fatalf("timed out waiting for auth-token server renegotiation #%d\ndebug=%v", wantKID, dbg.Snapshot())
 			}
 		}
