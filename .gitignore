@@ -1,0 +1,22 @@
+# Binaries
+/aws-vpn-cli
+/bin/
+/dist/
+
+# Test & coverage artifacts
+*.test
+*.out
+coverage.txt
+
+# Local VPN profiles & secrets (never commit!)
+*.ovpn
+*.pem
+*.key
+*.crt
+saml-response.txt
+
+# Editor / OS junk
+.DS_Store
+.idea/
+.vscode/
+*.swp
