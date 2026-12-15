@@ -1,0 +1,28 @@
+// Waybar module for aws-vpn-cli. Add this object to config.jsonc and put
+// "custom/vpn" in a modules list. The icons are Symbols Nerd Font glyphs:
+// a filled shield shows a tunnel, an outline shield shows no tunnel.
+//
+// Left click opens the panel. Right click disconnects, or connects the
+// usual profile. Middle click copies the tunnel IP.
+//
+// Do not set "escape": true. The tooltip is Pango markup.
+"custom/vpn": {
+  "exec": "aws-vpn-cli watch --waybar --stats-interval 2s",
+  "restart-interval": 5,
+  "return-type": "json",
+  "format": "{icon}",
+  "format-icons": {
+    "connected": "󰕥",
+    "connected-full": "󰦝",
+    "connecting": "󱆣",
+    "reconnecting": "󱆣",
+    "awaiting-auth": "󰯅",
+    "disconnected": "󰒙",
+    "offline": "󰦜",
+    "default": "󰒙"
+  },
+  "tooltip": true,
+  "on-click": "$HOME/.config/waybar/scripts/aws-vpn-panel",
+  "on-click-right": "$HOME/.config/waybar/scripts/aws-vpn-panel quick-toggle",
+  "on-click-middle": "$HOME/.config/waybar/scripts/aws-vpn-panel copy-ip"
+}

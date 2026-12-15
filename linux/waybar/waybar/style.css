@@ -1,0 +1,47 @@
+/* Waybar styles for the aws-vpn-cli module. Add them to style.css.
+ * The rules use the Starsend color names: @accent, @muted, @bright_foreground.
+ * Amber shows a tunnel. A slow pulse shows a state that is in progress.
+ */
+#custom-vpn {
+  min-width: 14px;
+  margin-right: 17px;
+  transition: color 200ms ease-out;
+}
+
+#custom-vpn.disconnected,
+#custom-vpn.offline {
+  color: @muted;
+}
+
+#custom-vpn.offline {
+  opacity: 0.55;
+}
+
+#custom-vpn.connected,
+#custom-vpn.connected-full {
+  color: @accent;
+}
+
+#custom-vpn.connecting,
+#custom-vpn.reconnecting {
+  color: @bright_foreground;
+  animation: vpn-wait 850ms ease-in-out infinite alternate;
+}
+
+#custom-vpn.awaiting-auth {
+  color: @accent;
+  animation: vpn-wait 850ms ease-in-out infinite alternate;
+}
+
+#custom-vpn:hover {
+  color: @bright_foreground;
+}
+
+@keyframes vpn-wait {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.35;
+  }
+}

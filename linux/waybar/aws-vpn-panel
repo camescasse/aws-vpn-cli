@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Start the aws-vpn-cli Waybar panel.
+
+Waybar can call this file through a symbolic link. The file finds the
+`awsvpn_panel` package next to its real location.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from awsvpn_panel.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

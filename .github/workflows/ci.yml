@@ -25,6 +25,8 @@ jobs:
           openvpn --version
           go vet -tags=interop ./internal/ovpn
           go test -tags=interop -race -count=1 -v ./internal/ovpn
+      - name: Waybar panel unit tests (Python)
+        run: python3 -m unittest discover -s linux/waybar/tests -v
       - name: Cross-compile builds (Linux amd64/arm64, macOS arm64/amd64)
         run: |
           CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build ./cmd/aws-vpn-cli

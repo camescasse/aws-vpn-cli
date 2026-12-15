@@ -132,27 +132,17 @@ Environment variables:
 
 `aws-vpn-cli watch --waybar` streams zero-polling JSON lines directly from `GET /v1/events` and automatically emits an `offline` state + reconnects with bounded backoff across daemon restarts (`systemctl restart aws-vpn-cli`).
 
-Add a `custom/vpn` module to `~/.config/waybar/config.jsonc`:
+[`linux/waybar/`](linux/waybar/) contains the `custom/vpn` module, its styles, and a native GTK 3 layer-shell popover panel for Hyprland (live telemetry, SAML and credential prompts, profile switching):
 
-```jsonc
-"custom/vpn": {
-  "exec": "aws-vpn-cli watch --waybar --stats-interval 2s",
-  "return-type": "json",
-  "format": "{icon} {text}",
-  "format-icons": {
-    "connected": "󰦝",
-    "connected-full": "󰒃",
-    "connecting": "󱘖",
-    "awaiting-auth": "󰌋",
-    "reconnecting": "󰑐",
-    "disconnected": "󰦞",
-    "offline": "󰅛"
-  },
-  "on-click": "aws-vpn-cli status --json >/dev/null && aws-vpn-cli down"
-}
+```bash
+cd linux/waybar
+./install.sh          # links aws-vpn-panel into ~/.config/waybar/scripts
+python3 -m unittest discover -s tests
 ```
 
-CSS classes emitted by `watch --waybar`: `connected`, `connected-full`, `connecting`, `awaiting-auth`, `reconnecting`, `disconnected`, and `offline`.
+Left click opens the panel, right click toggles the VPN, and middle click copies the tunnel IP. See [linux/waybar/README.md](linux/waybar/README.md) for the module snippet and the details.
+
+CSS classes emitted by `watch --waybar`: `connected`, `connected-full`, `connecting`, `awaiting-auth`, `reconnecting`, `disconnected`, and `offline`. The `tooltip` field is Pango markup with escaped values, so leave the module option `"escape"` unset.
 
 ## macOS Menu Bar App (SwiftUI)
 

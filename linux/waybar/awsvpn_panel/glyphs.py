@@ -1,0 +1,23 @@
+"""Symbols Nerd Font code points that the panel uses."""
+
+# Status shields. An outline shield shows no tunnel. A filled shield shows a tunnel.
+SHIELD_OUTLINE = "\U000F0499"
+SHIELD_OFF = "\U000F099C"
+SHIELD_SYNC = "\U000F11A3"
+SHIELD_KEY = "\U000F0BC5"
+SHIELD_CHECK = "\U000F0565"
+SHIELD_LOCK = "\U000F099D"
+
+# Controls.
+COPY = "\U000F018F"
+CHECK = "\U000F012C"
+REFRESH = "\U000F0450"
+CHEVRON_RIGHT = "\U000F0142"
+CHEVRON_DOWN = "\U000F0140"
+CLOSE = "\U000F0156"
+ALERT = "\U000F002A"
+ARROW_DOWN = "\U000F0045"
+ARROW_UP = "\U000F005D"
+OPEN_EXTERNAL = "\U000F03CC"
+EYE = "\U000F0208"
+EYE_OFF = "\U000F0209"

@@ -8,6 +8,10 @@
 *.out
 coverage.txt
 
+# Python bytecode (linux/waybar)
+__pycache__/
+*.pyc
+
 # Local VPN profiles & secrets (never commit!)
 *.ovpn
 *.pem

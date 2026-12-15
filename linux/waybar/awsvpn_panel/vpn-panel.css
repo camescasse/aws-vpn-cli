@@ -1,0 +1,487 @@
+/* Starsend: one signal against the dark.
+ *
+ * The panel frame is the signal lamp. It is amber only while the tunnel is
+ * up, coral for a fault, and a hairline in all other states. To use other
+ * colors, redefine the names below in ~/.config/aws-vpn-cli/panel.css.
+ */
+@define-color vpn_bg rgba(5, 9, 10, 0.96);
+@define-color vpn_surface #0e1719;
+@define-color vpn_line #1c2f33;
+@define-color vpn_fg #c3d2d0;
+@define-color vpn_bright #f4faf8;
+@define-color vpn_soft #91a5a3;
+@define-color vpn_muted #617877;
+@define-color vpn_accent #f0913f;
+@define-color vpn_red #d2705c;
+@define-color vpn_ink #05090a;
+
+* {
+  font-family: "TX-02", "Symbols Nerd Font", monospace;
+  font-size: 13px;
+  font-feature-settings: "tnum";
+}
+
+#vpn-backdrop {
+  background-color: transparent;
+}
+
+#vpn-panel {
+  background-color: @vpn_bg;
+  color: @vpn_fg;
+  border: 2px solid @vpn_line;
+  border-radius: 8px;
+  transition: border-color 220ms ease-out;
+}
+
+#vpn-panel.frame-connected {
+  border-color: @vpn_accent;
+}
+
+#vpn-panel.frame-error {
+  border-color: @vpn_red;
+}
+
+.rule {
+  min-height: 1px;
+  background-color: @vpn_line;
+}
+
+/* Header ---------------------------------------------------------------- */
+
+.header {
+  padding: 18px 20px 17px 20px;
+}
+
+.status-glyph {
+  font-size: 27px;
+  min-width: 30px;
+}
+
+.tone-accent { color: @vpn_accent; }
+.tone-bright { color: @vpn_bright; }
+.tone-muted { color: @vpn_muted; }
+.tone-red { color: @vpn_red; }
+
+@keyframes vpn-pulse {
+  from { opacity: 1; }
+  to { opacity: 0.32; }
+}
+
+.pulsing {
+  animation: vpn-pulse 850ms ease-in-out infinite alternate;
+}
+
+.title {
+  font-size: 16px;
+  font-weight: bold;
+  color: @vpn_bright;
+}
+
+.subtitle {
+  color: @vpn_soft;
+}
+
+.subtitle .profile {
+  color: @vpn_fg;
+}
+
+.subtitle .dot {
+  color: @vpn_muted;
+}
+
+.pill {
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  padding: 1px 6px 0 7px;
+  border: 1px solid @vpn_line;
+  border-radius: 3px;
+  color: @vpn_soft;
+}
+
+.pill.tone-accent {
+  color: @vpn_accent;
+  border-color: alpha(@vpn_accent, 0.5);
+}
+
+.pill.tone-red {
+  color: @vpn_red;
+  border-color: alpha(@vpn_red, 0.5);
+}
+
+/* Buttons --------------------------------------------------------------- */
+
+button {
+  all: unset;
+  padding: 6px 13px;
+  border: 1px solid @vpn_line;
+  border-radius: 5px;
+  color: @vpn_fg;
+  background-color: transparent;
+  transition: color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+button:hover {
+  color: @vpn_bright;
+  background-color: @vpn_surface;
+  border-color: #2b454a;
+}
+
+button:active {
+  background-color: @vpn_line;
+}
+
+button:focus {
+  outline: 1px solid @vpn_accent;
+  outline-offset: 2px;
+  -gtk-outline-radius: 7px;
+}
+
+button:disabled {
+  color: @vpn_muted;
+  border-color: alpha(@vpn_line, 0.6);
+}
+
+button.go:hover {
+  color: @vpn_accent;
+  border-color: alpha(@vpn_accent, 0.65);
+  background-color: alpha(@vpn_accent, 0.08);
+}
+
+button.danger:hover {
+  color: @vpn_red;
+  border-color: alpha(@vpn_red, 0.7);
+  background-color: alpha(@vpn_red, 0.1);
+}
+
+button.primary {
+  color: @vpn_ink;
+  font-weight: bold;
+  background-color: @vpn_accent;
+  border-color: @vpn_accent;
+}
+
+button.primary:hover {
+  color: @vpn_ink;
+  background-color: shade(@vpn_accent, 1.1);
+  border-color: shade(@vpn_accent, 1.1);
+}
+
+button.primary:active {
+  background-color: shade(@vpn_accent, 0.9);
+  border-color: shade(@vpn_accent, 0.9);
+}
+
+button.primary:disabled {
+  color: @vpn_muted;
+  background-color: @vpn_surface;
+  border-color: @vpn_line;
+}
+
+button.ghost {
+  padding: 4px 7px;
+  border-color: transparent;
+  color: @vpn_muted;
+}
+
+button.ghost:hover {
+  color: @vpn_bright;
+  border-color: transparent;
+  background-color: @vpn_surface;
+}
+
+button.ghost.compact {
+  padding: 1px 6px;
+}
+
+button.ghost.confirmed,
+button.ghost.confirmed:hover {
+  color: @vpn_accent;
+}
+
+button .glyph {
+  font-size: 14px;
+}
+
+/* Notices --------------------------------------------------------------- */
+
+.notices {
+  padding: 0 20px 18px 20px;
+}
+
+.notice {
+  padding: 12px 14px;
+  border: 1px solid @vpn_line;
+  border-radius: 6px;
+  background-color: @vpn_surface;
+}
+
+.notice.error {
+  padding: 9px 8px 9px 12px;
+  border-color: alpha(@vpn_red, 0.45);
+  background-color: alpha(@vpn_red, 0.09);
+}
+
+.notice.error .glyph {
+  font-size: 15px;
+  color: @vpn_red;
+}
+
+.notice.error .notice-text {
+  color: #e6c1b8;
+}
+
+.notice.offline {
+  border-color: alpha(@vpn_red, 0.3);
+}
+
+.notice-title {
+  font-weight: bold;
+  color: @vpn_bright;
+}
+
+.notice-sub {
+  font-size: 12px;
+  color: @vpn_soft;
+}
+
+.command {
+  padding: 3px 4px 3px 10px;
+  border-radius: 5px;
+  background-color: @vpn_ink;
+  border: 1px solid @vpn_line;
+}
+
+.command .code {
+  font-size: 12px;
+  color: @vpn_fg;
+}
+
+entry {
+  all: unset;
+  min-height: 0;
+  padding: 7px 10px;
+  border: 1px solid @vpn_line;
+  border-radius: 5px;
+  color: @vpn_bright;
+  background-color: @vpn_ink;
+  caret-color: @vpn_accent;
+  transition: border-color 120ms ease-out;
+}
+
+entry:focus {
+  border-color: @vpn_accent;
+}
+
+entry:disabled {
+  color: @vpn_muted;
+}
+
+entry selection {
+  color: @vpn_bright;
+  background-color: alpha(@vpn_accent, 0.35);
+}
+
+/* Telemetry ------------------------------------------------------------- */
+
+.telemetry {
+  padding: 15px 20px 18px 20px;
+}
+
+.field-label {
+  font-size: 10px;
+  letter-spacing: 1.2px;
+  color: @vpn_muted;
+}
+
+.value {
+  color: @vpn_fg;
+}
+
+.value.strong {
+  color: @vpn_bright;
+  font-weight: bold;
+}
+
+.value.soft,
+.value-note {
+  color: @vpn_soft;
+}
+
+.value-note {
+  font-size: 12px;
+}
+
+button.disclosure {
+  padding: 2px 6px 2px 0;
+  border-color: transparent;
+  color: @vpn_fg;
+}
+
+button.disclosure:hover {
+  color: @vpn_bright;
+  border-color: transparent;
+  background-color: transparent;
+}
+
+button.disclosure .glyph {
+  color: @vpn_muted;
+}
+
+button.disclosure:hover .glyph {
+  color: @vpn_accent;
+}
+
+.routes {
+  margin-top: 8px;
+  padding: 9px 4px 9px 12px;
+  border: 1px solid @vpn_line;
+  border-radius: 6px;
+  background-color: @vpn_ink;
+}
+
+.route {
+  font-size: 12px;
+  color: @vpn_soft;
+}
+
+.traffic {
+  margin-top: 15px;
+  border-radius: 6px;
+  background-color: @vpn_surface;
+}
+
+.traffic-cell {
+  padding: 11px 14px 12px 14px;
+}
+
+.traffic-cell.divided {
+  border-left: 1px solid @vpn_line;
+}
+
+.traffic-cell .glyph {
+  font-size: 12px;
+  color: @vpn_muted;
+}
+
+.traffic-total {
+  font-size: 16px;
+  font-weight: bold;
+  color: @vpn_bright;
+}
+
+.traffic-rate {
+  font-size: 12px;
+  color: @vpn_muted;
+}
+
+.traffic-rate.live {
+  color: @vpn_accent;
+}
+
+/* Profiles -------------------------------------------------------------- */
+
+.profiles {
+  padding: 11px 10px 12px 10px;
+}
+
+.section-head {
+  padding: 0 4px 5px 10px;
+}
+
+.profile-row {
+  padding: 8px 10px;
+}
+
+.marker {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 5px;
+  border: 1px solid @vpn_muted;
+  background-color: transparent;
+}
+
+.marker.on {
+  border-color: @vpn_accent;
+  background-color: @vpn_accent;
+  box-shadow: 0 0 6px alpha(@vpn_accent, 0.55);
+}
+
+.marker.pending {
+  border-color: @vpn_bright;
+  background-color: @vpn_bright;
+}
+
+.marker.invalid {
+  border-color: @vpn_red;
+}
+
+.profile-name {
+  font-weight: bold;
+  color: @vpn_bright;
+}
+
+.profile-meta {
+  font-size: 12px;
+  color: @vpn_soft;
+}
+
+.profile-meta.config {
+  color: @vpn_muted;
+}
+
+.profile-row .pill {
+  font-size: 9px;
+  padding: 1px 5px 0 6px;
+}
+
+.empty {
+  padding: 6px 10px 8px 10px;
+  color: @vpn_soft;
+}
+
+.warning {
+  padding: 4px 10px 0 10px;
+  font-size: 12px;
+  color: @vpn_red;
+}
+
+/* Scrollbars and tooltips ----------------------------------------------- */
+
+scrolledwindow undershoot,
+scrolledwindow overshoot {
+  background-image: none;
+  box-shadow: none;
+}
+
+scrollbar {
+  all: unset;
+  background-color: transparent;
+}
+
+scrollbar slider {
+  all: unset;
+  min-width: 3px;
+  min-height: 24px;
+  margin: 2px 3px;
+  border-radius: 2px;
+  background-color: @vpn_line;
+}
+
+scrollbar slider:hover {
+  background-color: @vpn_muted;
+}
+
+tooltip,
+tooltip.background {
+  padding: 3px 6px;
+  border: 1px solid @vpn_line;
+  border-radius: 6px;
+  color: @vpn_fg;
+  background-color: @vpn_surface;
+}
+
+tooltip label {
+  font-size: 12px;
+  color: @vpn_fg;
+}

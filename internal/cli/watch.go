@@ -3,7 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +21,7 @@ var (
 )
 
 // WaybarOutput is the JSON schema expected by Waybar's `custom/*` modules with
-// `"return-type": "json"`.
+// `"return-type": "json"`. Tooltip contains Pango markup.
 type WaybarOutput struct {
 	Text       string `json:"text"`
 	Alt        string `json:"alt"`
@@ -27,15 +30,64 @@ type WaybarOutput struct {
 	Percentage int    `json:"percentage"`
 }
 
+// waybarLabelWidth is the column width of the tooltip row labels.
+const waybarLabelWidth = 9
+
+// waybarTooltip builds a Waybar tooltip in Pango markup: one heading line,
+// then rows with a dimmed label and a value. Waybar reads the tooltip of a
+// custom module as markup, thus all dynamic text is escaped.
+type waybarTooltip struct {
+	lines []string
+}
+
+func newWaybarTooltip(profile, state string) *waybarTooltip {
+	name := profile
+	if name == "" {
+		name = "VPN"
+	}
+	heading := fmt.Sprintf("<b>%s</b>  %s", html.EscapeString(name), html.EscapeString(state))
+	return &waybarTooltip{lines: []string{heading}}
+}
+
+// row adds a label and a value. An empty value adds nothing.
+func (t *waybarTooltip) row(label, value string) {
+	if value == "" {
+		return
+	}
+	t.lines = append(t.lines, fmt.Sprintf(`<span alpha="60%%">%-*s</span>%s`,
+		waybarLabelWidth, label, html.EscapeString(value)))
+}
+
+// note adds one line of plain text.
+func (t *waybarTooltip) note(line string) {
+	t.lines = append(t.lines, html.EscapeString(line))
+}
+
+func (t *waybarTooltip) String() string {
+	return strings.Join(t.lines, "\n")
+}
+
+// authURLHost returns only the host of a sign-in URL. A full SAML URL is
+// too long for a tooltip.
+func authURLHost(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
 // FormatWaybar formats a daemon Status snapshot (or offline condition) into a
-// Waybar custom-module JSON object with crisp text, CSS class, and multi-line
-// tooltip.
+// Waybar custom-module JSON object with a short text, a CSS class, and a
+// Pango-markup tooltip.
 func FormatWaybar(st ipc.Status, offline bool) WaybarOutput {
 	if offline {
+		tip := newWaybarTooltip("", "daemon offline")
+		tip.note("aws-vpn-cli daemon is not running")
 		return WaybarOutput{
 			Text:       "VPN offline",
 			Alt:        "offline",
-			Tooltip:    "aws-vpn-cli daemon is not running\nWaiting to reconnect...",
+			Tooltip:    tip.String(),
 			Class:      "offline",
 			Percentage: 0,
 		}
@@ -64,41 +116,24 @@ func FormatWaybar(st ipc.Status, offline bool) WaybarOutput {
 			text += " (full)"
 		}
 
-		var tip []string
-		if profile != "" {
-			tip = append(tip, fmt.Sprintf("Profile: %s", profile))
-		}
-		tip = append(tip, fmt.Sprintf("State: connected (%s tunnel)", modeLabel))
-		if st.TunnelIP != "" {
-			ipLine := st.TunnelIP
-			if st.TunnelIPv6 != "" {
-				ipLine += " / " + st.TunnelIPv6
-			}
-			tip = append(tip, fmt.Sprintf("Tunnel IP: %s", ipLine))
-		} else if st.TunnelIPv6 != "" {
-			tip = append(tip, fmt.Sprintf("Tunnel IPv6: %s", st.TunnelIPv6))
-		}
-		if srv := formatServerEndpoint(st); srv != "" {
-			tip = append(tip, fmt.Sprintf("Server: %s", srv))
-		}
-		if st.TunIface != "" {
-			tip = append(tip, fmt.Sprintf("Interface: %s", st.TunIface))
-		}
+		tip := newWaybarTooltip(profile, fmt.Sprintf("connected · %s tunnel", modeLabel))
+		tip.row("Tunnel", st.TunnelIP)
+		tip.row("IPv6", st.TunnelIPv6)
+		tip.row("Server", formatServerEndpoint(st))
+		tip.row("Iface", st.TunIface)
 		if st.ConnectedSince != nil && !st.ConnectedSince.IsZero() {
-			tip = append(tip, fmt.Sprintf("Uptime: %s", FormatDuration(now.Sub(*st.ConnectedSince))))
+			tip.row("Uptime", FormatDuration(now.Sub(*st.ConnectedSince)))
 		}
-		tip = append(tip, fmt.Sprintf("Traffic: ↓ %s / ↑ %s", FormatBytes(st.RxBytes), FormatBytes(st.TxBytes)))
+		tip.row("Traffic", fmt.Sprintf("↓ %s  ↑ %s", FormatBytes(st.RxBytes), FormatBytes(st.TxBytes)))
 		if len(st.Routes) > 0 {
-			tip = append(tip, fmt.Sprintf("Routes: %d", len(st.Routes)))
+			tip.row("Routes", strconv.Itoa(len(st.Routes)))
 		}
-		if len(st.DNSServers) > 0 {
-			tip = append(tip, fmt.Sprintf("DNS: %s", strings.Join(st.DNSServers, ", ")))
-		}
+		tip.row("DNS", strings.Join(st.DNSServers, ", "))
 
 		return WaybarOutput{
 			Text:       text,
 			Alt:        class,
-			Tooltip:    strings.Join(tip, "\n"),
+			Tooltip:    tip.String(),
 			Class:      class,
 			Percentage: 100,
 		}
@@ -109,30 +144,24 @@ func FormatWaybar(st ipc.Status, offline bool) WaybarOutput {
 			text = fmt.Sprintf("VPN %s (auth)", profile)
 		}
 
-		var tip []string
-		if profile != "" {
-			tip = append(tip, fmt.Sprintf("Profile: %s", profile))
-		}
+		var tip *waybarTooltip
 		if st.State == ipc.StateAwaitingAuth {
-			tip = append(tip, "State: awaiting browser authentication")
-			if st.AuthURL != "" {
-				tip = append(tip, "Complete SAML sign-in in your browser")
-				tip = append(tip, st.AuthURL)
+			tip = newWaybarTooltip(profile, "sign-in required")
+			if host := authURLHost(st.AuthURL); host != "" {
+				tip.row("Sign-in", host)
+			} else {
+				tip.note("Complete the sign-in in your browser")
 			}
 		} else {
-			tip = append(tip, "State: awaiting credentials")
-			if st.ChallengePrompt != "" {
-				tip = append(tip, fmt.Sprintf("Prompt: %s", st.ChallengePrompt))
-			}
+			tip = newWaybarTooltip(profile, "credentials required")
+			tip.row("Prompt", st.ChallengePrompt)
 		}
-		if st.LastError != "" {
-			tip = append(tip, fmt.Sprintf("Last error: %s", st.LastError))
-		}
+		tip.row("Error", st.LastError)
 
 		return WaybarOutput{
 			Text:       text,
 			Alt:        "awaiting-auth",
-			Tooltip:    strings.Join(tip, "\n"),
+			Tooltip:    tip.String(),
 			Class:      "awaiting-auth",
 			Percentage: 50,
 		}
@@ -143,22 +172,14 @@ func FormatWaybar(st ipc.Status, offline bool) WaybarOutput {
 			text = fmt.Sprintf("VPN %s (reconnecting)", profile)
 		}
 
-		var tip []string
-		if profile != "" {
-			tip = append(tip, fmt.Sprintf("Profile: %s", profile))
-		}
-		tip = append(tip, "State: reconnecting")
-		if srv := formatServerEndpoint(st); srv != "" {
-			tip = append(tip, fmt.Sprintf("Server: %s", srv))
-		}
-		if st.LastError != "" {
-			tip = append(tip, fmt.Sprintf("Last error: %s", st.LastError))
-		}
+		tip := newWaybarTooltip(profile, "reconnecting")
+		tip.row("Server", formatServerEndpoint(st))
+		tip.row("Error", st.LastError)
 
 		return WaybarOutput{
 			Text:       text,
 			Alt:        "reconnecting",
-			Tooltip:    strings.Join(tip, "\n"),
+			Tooltip:    tip.String(),
 			Class:      "reconnecting",
 			Percentage: 50,
 		}
@@ -169,36 +190,25 @@ func FormatWaybar(st ipc.Status, offline bool) WaybarOutput {
 			text = fmt.Sprintf("VPN %s (%s)", profile, st.State)
 		}
 
-		var tip []string
-		if profile != "" {
-			tip = append(tip, fmt.Sprintf("Profile: %s", profile))
-		}
-		tip = append(tip, fmt.Sprintf("State: %s", st.State))
-		if srv := formatServerEndpoint(st); srv != "" {
-			tip = append(tip, fmt.Sprintf("Server: %s", srv))
-		}
-		if st.LastError != "" {
-			tip = append(tip, fmt.Sprintf("Last error: %s", st.LastError))
-		}
+		tip := newWaybarTooltip(profile, string(st.State))
+		tip.row("Server", formatServerEndpoint(st))
+		tip.row("Error", st.LastError)
 
 		return WaybarOutput{
 			Text:       text,
 			Alt:        "connecting",
-			Tooltip:    strings.Join(tip, "\n"),
+			Tooltip:    tip.String(),
 			Class:      "connecting",
 			Percentage: 50,
 		}
 
 	default:
-		var tip []string
-		tip = append(tip, "VPN disconnected")
-		if st.LastError != "" {
-			tip = append(tip, fmt.Sprintf("Last error: %s", st.LastError))
-		}
+		tip := newWaybarTooltip("", "disconnected")
+		tip.row("Error", st.LastError)
 		return WaybarOutput{
 			Text:       "VPN off",
 			Alt:        "disconnected",
-			Tooltip:    strings.Join(tip, "\n"),
+			Tooltip:    tip.String(),
 			Class:      "disconnected",
 			Percentage: 0,
 		}

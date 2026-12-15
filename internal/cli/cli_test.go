@@ -422,8 +422,25 @@ func TestFormatWaybarAllStates(t *testing.T) {
 		if got.Class != "awaiting-auth" || got.Percentage != 50 {
 			t.Fatalf("unexpected awaiting-auth output: %+v", got)
 		}
-		if !strings.Contains(got.Tooltip, "https://idp.example.com/saml?req=1") {
-			t.Errorf("tooltip missing auth URL: %q", got.Tooltip)
+		if !strings.Contains(got.Tooltip, "<b>manta</b>  sign-in required") || !strings.Contains(got.Tooltip, "idp.example.com") {
+			t.Errorf("tooltip missing sign-in host: %q", got.Tooltip)
+		}
+		if strings.Contains(got.Tooltip, "req=1") {
+			t.Errorf("tooltip must not contain the full auth URL: %q", got.Tooltip)
+		}
+	})
+
+	t.Run("awaiting_credentials", func(t *testing.T) {
+		got := FormatWaybar(ipc.Status{
+			State:           ipc.StateAwaitingCredentials,
+			Profile:         "corp",
+			ChallengePrompt: "Enter MFA code",
+		}, false)
+		if got.Class != "awaiting-auth" || got.Alt != "awaiting-auth" {
+			t.Fatalf("unexpected awaiting-credentials output: %+v", got)
+		}
+		if !strings.Contains(got.Tooltip, "credentials required") || !strings.Contains(got.Tooltip, "Enter MFA code") {
+			t.Errorf("tooltip missing prompt: %q", got.Tooltip)
 		}
 	})
 
@@ -446,7 +463,7 @@ func TestFormatWaybarAllStates(t *testing.T) {
 		if got.Class != "connected" || got.Alt != "connected" || got.Percentage != 100 {
 			t.Fatalf("unexpected connected split output: %+v", got)
 		}
-		for _, want := range []string{"Profile: manta", "split tunnel", "10.100.0.5", "54.1.2.3:443 (udp)", "1h02m03s", "2.0 KiB", "512 B"} {
+		for _, want := range []string{"<b>manta</b>  connected · split tunnel", "10.100.0.5", "54.1.2.3:443 (udp)", "1h02m03s", "↓ 2.0 KiB  ↑ 512 B", `<span alpha="60%">Routes   </span>2`, "10.0.0.2"} {
 			if !strings.Contains(got.Tooltip, want) {
 				t.Errorf("tooltip missing %q:\n%s", want, got.Tooltip)
 			}
@@ -488,6 +505,48 @@ func TestFormatWaybarAllStates(t *testing.T) {
 			t.Errorf("tooltip missing error: %q", got.Tooltip)
 		}
 	})
+}
+
+// TestFormatWaybarTooltipIsValidMarkup makes sure that dynamic text cannot
+// break the Pango markup that Waybar parses.
+func TestFormatWaybarTooltipIsValidMarkup(t *testing.T) {
+	since := time.Date(2026, 6, 1, 11, 0, 0, 0, time.UTC)
+	hostile := `a<b>&"'c`
+	cases := map[string]ipc.Status{
+		"connected": {
+			State: ipc.StateConnected, Profile: hostile, TunnelIP: "10.0.0.1", TunIface: hostile,
+			ServerIP: "54.1.2.3", ServerPort: 443, Proto: "udp", ConnectedSince: &since,
+			Routes: []string{"10.0.0.0/8"}, DNSServers: []string{"10.0.0.2"},
+		},
+		"awaiting_auth": {
+			State: ipc.StateAwaitingAuth, Profile: hostile,
+			AuthURL: "https://idp.example.com/saml?SAMLRequest=abc&RelayState=<x>",
+		},
+		"awaiting_auth_bad_url": {State: ipc.StateAwaitingAuth, Profile: hostile, AuthURL: "::<not a url>&"},
+		"awaiting_credentials":  {State: ipc.StateAwaitingCredentials, Profile: hostile, ChallengePrompt: hostile},
+		"reconnecting":          {State: ipc.StateReconnecting, Profile: hostile, LastError: hostile},
+		"connecting":            {State: ipc.StateConnecting, Profile: hostile, LastError: hostile},
+		"disconnected":          {State: ipc.StateDisconnected, LastError: hostile},
+	}
+	for name, st := range cases {
+		t.Run(name, func(t *testing.T) {
+			tooltip := FormatWaybar(st, false).Tooltip
+			if err := xml.Unmarshal([]byte("<markup>"+tooltip+"</markup>"), new(struct{})); err != nil {
+				t.Fatalf("tooltip is not well-formed markup: %v\n%s", err, tooltip)
+			}
+			if strings.Contains(tooltip, hostile) {
+				t.Errorf("tooltip contains unescaped text:\n%s", tooltip)
+			}
+			if strings.Contains(tooltip, "SAMLRequest") {
+				t.Errorf("tooltip contains the auth URL query:\n%s", tooltip)
+			}
+		})
+	}
+
+	offline := FormatWaybar(ipc.Status{}, true).Tooltip
+	if err := xml.Unmarshal([]byte("<markup>"+offline+"</markup>"), new(struct{})); err != nil {
+		t.Fatalf("offline tooltip is not well-formed markup: %v", err)
+	}
 }
 
 func TestRenderServiceTemplates(t *testing.T) {
