@@ -1037,3 +1037,96 @@ func TestDispatchHelpVersionAndOfflineDaemon(t *testing.T) {
 		t.Fatalf("status against missing socket = %v, want ErrDaemonNotRunning", err)
 	}
 }
+
+func TestPerProfileConfigAndUpDefaults(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("AWS_VPN_CLI_CONFIG", cfgPath)
+
+	var stdout, stderr bytes.Buffer
+	// Set per-profile split-DNS domains and custom SAML port.
+	if err := RunWithContext(context.Background(), []string{
+		"config", "set", "manta",
+		"--dns-domain", "manta.health,internal.",
+		"--dns-domain", "~corp.local",
+		"--saml-port", "35002",
+	}, nil, &stdout, &stderr); err != nil {
+		t.Fatalf("config set failed: %v (stderr=%s)", err, stderr.String())
+	}
+
+	// Verify config show --json reflects normalized values.
+	stdout.Reset()
+	if err := RunWithContext(context.Background(), []string{"config", "show", "manta", "--json"}, nil, &stdout, &stderr); err != nil {
+		t.Fatalf("config show failed: %v", err)
+	}
+	var gotCfg ProfileConfig
+	if err := json.Unmarshal(stdout.Bytes(), &gotCfg); err != nil {
+		t.Fatalf("decode config show json: %v", err)
+	}
+	wantDomains := []string{"manta.health", "internal", "corp.local"}
+	if strings.Join(gotCfg.DNSDomains, ",") != strings.Join(wantDomains, ",") {
+		t.Fatalf("DNSDomains = %v, want %v", gotCfg.DNSDomains, wantDomains)
+	}
+	if gotCfg.SAMLPort != 35002 {
+		t.Fatalf("SAMLPort = %d, want 35002", gotCfg.SAMLPort)
+	}
+
+	// Verify `up --detach` automatically applies saved per-profile options.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	vpnDir := filepath.Join(home, ".vpn")
+	if err := os.MkdirAll(vpnDir, 0o700); err != nil {
+		t.Fatalf("mkdir .vpn: %v", err)
+	}
+	writeTestProfile(t, vpnDir, "manta.ovpn", "auth-federate", "auth-user-pass")
+
+	var captured ipc.ConnectRequest
+	h := newMockDaemonHandler(ipc.Status{State: ipc.StateDisconnected})
+	h.connectFn = func(_ context.Context, req ipc.ConnectRequest) (ipc.ConnectResponse, error) {
+		captured = req
+		return ipc.ConnectResponse{
+			SessionID: "sess-cfg-1",
+			Status:    ipc.Status{SessionID: "sess-cfg-1", State: ipc.StateConnecting, Profile: req.Profile},
+		}, nil
+	}
+	sock := tempSocketPath(t)
+	startMockIPCServer(t, sock, h)
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := RunWithContext(context.Background(), []string{"up", "manta", "--detach", "--socket", sock}, nil, &stdout, &stderr); err != nil {
+		t.Fatalf("up --detach failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if strings.Join(captured.Options.DNSDomains, ",") != strings.Join(wantDomains, ",") {
+		t.Fatalf("up inherited DNSDomains = %v, want %v", captured.Options.DNSDomains, wantDomains)
+	}
+	if captured.Options.SAMLPort != 35002 {
+		t.Fatalf("up inherited SAMLPort = %d, want 35002", captured.Options.SAMLPort)
+	}
+
+	// Explicit CLI flags override saved per-profile values.
+	stdout.Reset()
+	if err := RunWithContext(context.Background(), []string{
+		"up", "manta", "--detach", "--socket", sock,
+		"--dns-domain", "override.example",
+		"--no-dns",
+		"--saml-port", "35001",
+	}, nil, &stdout, &stderr); err != nil {
+		t.Fatalf("up override failed: %v", err)
+	}
+	if strings.Join(captured.Options.DNSDomains, ",") != "override.example" || !captured.Options.NoDNS || captured.Options.SAMLPort != 35001 {
+		t.Fatalf("explicit flags did not override saved config: %+v", captured.Options)
+	}
+
+	// Unset removes the saved profile config cleanly.
+	stdout.Reset()
+	if err := RunWithContext(context.Background(), []string{"config", "unset", "manta"}, nil, &stdout, &stderr); err != nil {
+		t.Fatalf("config unset failed: %v", err)
+	}
+	reloaded, err := LoadUserConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadUserConfig after unset: %v", err)
+	}
+	if _, exists := reloaded.Profiles["manta"]; exists {
+		t.Fatalf("expected profile manta removed after unset")
+	}
+}

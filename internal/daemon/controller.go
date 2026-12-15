@@ -986,6 +986,7 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 			ServerIP:           serverIP,
 			Push:               pushCfg,
 			DNSOverrideDomains: append([]string(nil), sess.options.DNSDomains...),
+			SkipDNS:            sess.options.NoDNS,
 		})
 		applyCancel()
 		if applyErr != nil {
@@ -1069,13 +1070,19 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 		routes = append(routes, pfx.String())
 	}
 
-	dnsServers := make([]string, 0, len(pushCfg.DNSServers))
-	for _, addr := range pushCfg.DNSServers {
-		if addr.IsValid() {
-			dnsServers = append(dnsServers, addr.Unmap().String())
+	var (
+		dnsServers []string
+		dnsDomains []string
+	)
+	if !sess.options.NoDNS {
+		dnsServers = make([]string, 0, len(pushCfg.DNSServers))
+		for _, addr := range pushCfg.DNSServers {
+			if addr.IsValid() {
+				dnsServers = append(dnsServers, addr.Unmap().String())
+			}
 		}
+		dnsDomains = mergeDomains(sess.options.DNSDomains, pushCfg.DNSDomains)
 	}
-	dnsDomains := mergeDomains(sess.options.DNSDomains, pushCfg.DNSDomains)
 
 	var tunnelIPv4, tunnelIPv6 string
 	if pushCfg.IPv4Prefix.IsValid() {

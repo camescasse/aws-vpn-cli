@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -18,15 +19,16 @@ import (
 )
 
 func (e *cliEnv) runUp(args []string) error {
-	fs := e.newFlagSet("up", "Usage: aws-vpn-cli up <profile-or-path> [--detach] [--replace] [--no-browser] [--saml-port 35001] [--dns-domain <d> ...] [--timeout 120s] [--socket <path>]")
+	fs := e.newFlagSet("up", "Usage: aws-vpn-cli up <profile-or-path> [--detach] [--replace] [--no-browser] [--no-dns] [--saml-port 35001] [--dns-domain <d> ...] [--timeout 120s] [--socket <path>]")
 	detach := fs.Bool("detach", false, "start connection in daemon and exit immediately without waiting")
 	replace := fs.Bool("replace", false, "replace an existing active VPN session")
 	noBrowser := fs.Bool("no-browser", false, "do not automatically launch a browser for SAML authentication")
+	noDNS := fs.Bool("no-dns", false, "skip applying VPN-pushed DNS servers")
 	samlPort := fs.Uint("saml-port", 35001, "local loopback port for AWS SAML ACS callback")
 	timeout := fs.Duration("timeout", 120*time.Second, "connection and authentication timeout")
 	socketPath := fs.String("socket", "", "daemon Unix socket path")
 	var dnsDomains stringSliceFlag
-	fs.Var(&dnsDomains, "dns-domain", "additional split-DNS domain (repeatable)")
+	fs.Var(&dnsDomains, "dns-domain", "split-DNS domain routed to VPN DNS (repeatable or comma-separated)")
 
 	if err := parseInterspersedFlags(fs, args); err != nil {
 		return err
@@ -34,19 +36,51 @@ func (e *cliEnv) runUp(args []string) error {
 	if fs.NArg() != 1 {
 		return usageErrorf("usage: aws-vpn-cli up <profile-or-path> [flags]")
 	}
-	if *samlPort == 0 || *samlPort > 65535 {
-		return usageErrorf("invalid --saml-port %d (must be 1..65535)", *samlPort)
-	}
-	if *timeout <= 0 {
-		return usageErrorf("invalid --timeout %s (must be positive)", *timeout)
-	}
+
+	visited := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
 
 	profileName, inlinedConfig, parsedCfg, _, err := loadProfileConfigFull(fs.Arg(0))
 	if err != nil {
 		return err
 	}
 
-	upCtx, cancel := context.WithTimeout(e.ctx, *timeout)
+	// Merge saved per-profile defaults (~/.config/aws-vpn-cli/config.json) when
+	// the corresponding CLI flag was not explicitly passed.
+	effSAMLPort := *samlPort
+	effTimeout := *timeout
+	effNoDNS := *noDNS
+	effDNSDomains := normalizeProfileDomains([]string(dnsDomains))
+
+	if userCfg, cfgErr := LoadUserConfig(""); cfgErr == nil {
+		if pc, ok := userCfg.Profiles[profileName]; ok {
+			if !visited["dns-domain"] && len(pc.DNSDomains) > 0 {
+				effDNSDomains = normalizeProfileDomains(pc.DNSDomains)
+			}
+			if !visited["no-dns"] {
+				effNoDNS = pc.NoDNS
+			}
+			if !visited["saml-port"] && pc.SAMLPort > 0 {
+				effSAMLPort = uint(pc.SAMLPort)
+			}
+			if !visited["timeout"] && pc.TimeoutSec > 0 {
+				effTimeout = time.Duration(pc.TimeoutSec) * time.Second
+			}
+		}
+	} else {
+		fmt.Fprintf(e.stderr, "warning: could not load user config: %v\n", cfgErr)
+	}
+
+	if effSAMLPort == 0 || effSAMLPort > 65535 {
+		return usageErrorf("invalid --saml-port %d (must be 1..65535)", effSAMLPort)
+	}
+	if effTimeout <= 0 {
+		return usageErrorf("invalid --timeout %s (must be positive)", effTimeout)
+	}
+
+	upCtx, cancel := context.WithTimeout(e.ctx, effTimeout)
 	defer cancel()
 
 	client := ipc.NewClient(*socketPath)
@@ -54,10 +88,11 @@ func (e *cliEnv) runUp(args []string) error {
 		Profile: profileName,
 		Config:  inlinedConfig,
 		Options: ipc.ConnectOptions{
-			SAMLPort:   uint16(*samlPort),
-			TimeoutSec: int(math.Ceil(timeout.Seconds())),
+			SAMLPort:   uint16(effSAMLPort),
+			TimeoutSec: int(math.Ceil(effTimeout.Seconds())),
 			Replace:    *replace,
-			DNSDomains: []string(dnsDomains),
+			DNSDomains: effDNSDomains,
+			NoDNS:      effNoDNS,
 		},
 	}
 

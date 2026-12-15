@@ -39,6 +39,7 @@ type ApplySpec struct {
 	ServerIP           netip.Addr
 	Push               *ovpn.PushConfig
 	DNSOverrideDomains []string
+	SkipDNS            bool
 }
 
 // RoutePlan holds the computed host pinned route and TUN-scoped routes derived
@@ -345,7 +346,7 @@ func (m *Manager) Apply(ctx context.Context, spec ApplySpec) error {
 		}
 	}
 
-	wantDNS := len(push.DNSServers) > 0 && m.dns != nil
+	wantDNS := !spec.SkipDNS && len(push.DNSServers) > 0 && m.dns != nil
 	var (
 		dnsCfg   DNSConfig
 		dnsState DNSState

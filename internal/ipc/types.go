@@ -86,6 +86,7 @@ type ConnectOptions struct {
 	TimeoutSec int      `json:"timeout_sec,omitempty"`
 	Replace    bool     `json:"replace,omitempty"`
 	DNSDomains []string `json:"dns_domains,omitempty"`
+	NoDNS      bool     `json:"no_dns,omitempty"`
 }
 
 // ConnectRequest is the JSON body for POST /v1/connect.

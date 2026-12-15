@@ -153,6 +153,8 @@ func RunWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 		err = env.runWatch(rest)
 	case "profiles":
 		err = env.runProfiles(rest)
+	case "config":
+		err = env.runConfig(rest)
 	case "daemon":
 		err = env.runDaemon(rest)
 	case "service":
@@ -190,6 +192,7 @@ Commands:
   status               Show current VPN connection status
   watch                Stream live VPN status events (supports --waybar and --json)
   profiles             List available .ovpn profiles in ~/.vpn
+  config               Show or update per-profile defaults (e.g. split-DNS domains)
   daemon               Run the privileged VPN daemon (typically managed by systemd/launchd)
   service              Install, uninstall, or check the system daemon service
   update               Check for and apply verified GitHub release updates
