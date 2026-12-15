@@ -1,0 +1,359 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to release (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+      version: ${{ steps.vars.outputs.version }}
+      commit: ${{ steps.vars.outputs.commit }}
+      date: ${{ steps.vars.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - id: vars
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "date=${DATE}" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build and archive Linux binaries (amd64 & arm64)
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          DATE: ${{ needs.meta.outputs.date }}
+        run: |
+          mkdir -p dist
+          LDFLAGS="-s -w -X github.com/camescasse/aws-vpn-cli/internal/version.Version=${TAG} -X github.com/camescasse/aws-vpn-cli/internal/version.Commit=${COMMIT} -X github.com/camescasse/aws-vpn-cli/internal/version.Date=${DATE}"
+          for ARCH in amd64 arm64; do
+            STAGE="$(mktemp -d)"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/aws-vpn-cli" ./cmd/aws-vpn-cli
+            cp README.md LICENSE "${STAGE}/"
+            mkdir -p "${STAGE}/packaging/systemd" "${STAGE}/linux/waybar"
+            cp packaging/systemd/* "${STAGE}/packaging/systemd/"
+            cp -a linux/waybar/. "${STAGE}/linux/waybar/"
+            find "${STAGE}/linux/waybar" -type d -name '__pycache__' -exec rm -rf {} +
+            find "${STAGE}/linux/waybar" -type f -name '*.pyc' -delete
+            tar -C "${STAGE}" -czf "dist/aws-vpn-cli_${VERSION}_linux_${ARCH}.tar.gz" .
+            rm -rf "${STAGE}"
+          done
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*.tar.gz
+
+  build-macos:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Import Apple Developer ID signing certificate (if configured)
+        id: signing
+        env:
+          CERT_B64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          CERT_PASS: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          SIGN_ID: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NOTARY_KEY_B64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          if [[ -n "${CERT_B64}" && -n "${CERT_PASS}" && -n "${SIGN_ID}" ]]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            CERT_PATH="${RUNNER_TEMP}/devid.p12"
+            printf '%s' "${CERT_B64}" | base64 --decode > "${CERT_PATH}"
+
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            # Ensure Apple's Developer ID G2 intermediate CA is in the ephemeral keychain.
+            curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "${RUNNER_TEMP}/DeveloperIDG2CA.cer"
+            security import "${RUNNER_TEMP}/DeveloperIDG2CA.cer" -k "${KEYCHAIN_PATH}" -T /usr/bin/codesign
+            rm -f "${RUNNER_TEMP}/DeveloperIDG2CA.cer"
+            security import "${CERT_PATH}" -P "${CERT_PASS}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" $(security list-keychains -d user | tr -d '"')
+            security find-identity -v -p codesigning "${KEYCHAIN_PATH}"
+            rm -f "${CERT_PATH}"
+
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "keychain=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ -n "${NOTARY_KEY_B64}" && -n "${NOTARY_KEY_ID}" && -n "${NOTARY_ISSUER_ID}" ]]; then
+            NOTARY_KEY_PATH="${RUNNER_TEMP}/AuthKey_${NOTARY_KEY_ID}.p8"
+            printf '%s' "${NOTARY_KEY_B64}" | base64 --decode > "${NOTARY_KEY_PATH}"
+            chmod 600 "${NOTARY_KEY_PATH}"
+            echo "notarize=true" >> "$GITHUB_OUTPUT"
+            echo "notary_key_path=${NOTARY_KEY_PATH}" >> "$GITHUB_OUTPUT"
+          else
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build, sign, notarize, and archive macOS CLI & Menu Bar app
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          DATE: ${{ needs.meta.outputs.date }}
+          SIGN_ENABLED: ${{ steps.signing.outputs.enabled }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NOTARIZE_ENABLED: ${{ steps.signing.outputs.notarize }}
+          NOTARY_KEY_PATH: ${{ steps.signing.outputs.notary_key_path }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          mkdir -p dist
+          LDFLAGS="-s -w -X github.com/camescasse/aws-vpn-cli/internal/version.Version=${TAG} -X github.com/camescasse/aws-vpn-cli/internal/version.Commit=${COMMIT} -X github.com/camescasse/aws-vpn-cli/internal/version.Date=${DATE}"
+
+          # 1. macOS CGO CLI binaries (arm64 & amd64)
+          for ARCH in arm64 amd64; do
+            STAGE="$(mktemp -d)"
+            if [[ "${ARCH}" == "amd64" ]]; then
+              CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" \
+                go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/aws-vpn-cli" ./cmd/aws-vpn-cli
+            else
+              CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+                go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/aws-vpn-cli" ./cmd/aws-vpn-cli
+            fi
+
+            if [[ "${SIGN_ENABLED}" == "true" ]]; then
+              codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${STAGE}/aws-vpn-cli"
+              codesign --verify --strict --verbose=2 "${STAGE}/aws-vpn-cli"
+              if [[ "${NOTARIZE_ENABLED}" == "true" ]]; then
+                CLI_ZIP="${RUNNER_TEMP}/aws-vpn-cli_${ARCH}.zip"
+                ditto -c -k "${STAGE}/aws-vpn-cli" "${CLI_ZIP}"
+                xcrun notarytool submit "${CLI_ZIP}" \
+                  --key "${NOTARY_KEY_PATH}" \
+                  --key-id "${NOTARY_KEY_ID}" \
+                  --issuer "${NOTARY_ISSUER_ID}" \
+                  --wait
+                rm -f "${CLI_ZIP}"
+              fi
+            fi
+
+            cp README.md LICENSE "${STAGE}/"
+            mkdir -p "${STAGE}/packaging/launchd"
+            cp packaging/launchd/* "${STAGE}/packaging/launchd/"
+            tar -C "${STAGE}" -czf "dist/aws-vpn-cli_${VERSION}_darwin_${ARCH}.tar.gz" .
+            rm -rf "${STAGE}"
+          done
+
+          # 2. Universal macOS SwiftUI MenuBarExtra app (arm64 + x86_64)
+          APP_ZIP="${PWD}/dist/AWSVPNMenuBar_${VERSION}_macos.zip"
+          BUILD_ARGS=(--universal --version "${TAG}" --no-launch --zip "${APP_ZIP}")
+          if [[ "${SIGN_ENABLED}" == "true" ]]; then
+            BUILD_ARGS+=(--sign "${SIGN_IDENTITY}")
+          fi
+          ./macos/AWSVPNMenuBar/scripts/build-app.sh "${BUILD_ARGS[@]}"
+
+          APP_BUNDLE="${PWD}/macos/AWSVPNMenuBar/.build/AWSVPNMenuBar.app"
+          if [[ "${SIGN_ENABLED}" == "true" && "${NOTARIZE_ENABLED}" == "true" ]]; then
+            xcrun notarytool submit "${APP_ZIP}" \
+              --key "${NOTARY_KEY_PATH}" \
+              --key-id "${NOTARY_KEY_ID}" \
+              --issuer "${NOTARY_ISSUER_ID}" \
+              --wait
+            xcrun stapler staple "${APP_BUNDLE}"
+            xcrun stapler validate "${APP_BUNDLE}"
+            rm -f "${APP_ZIP}"
+            ditto -c -k --keepParent "${APP_BUNDLE}" "${APP_ZIP}"
+          fi
+          ls -lh dist/
+      - name: Clean up signing keychain and keys
+        if: always()
+        run: |
+          if [[ -n "${{ steps.signing.outputs.keychain }}" ]]; then
+            security delete-keychain "${{ steps.signing.outputs.keychain }}" || true
+          fi
+          if [[ -n "${{ steps.signing.outputs.notary_key_path }}" ]]; then
+            rm -f "${{ steps.signing.outputs.notary_key_path }}" || true
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+  publish:
+    needs: [meta, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Generate SHA-256 checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          cd dist
+          sha256sum *.tar.gz *.zip > checksums.txt
+          cat checksums.txt
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" *.tar.gz *.zip checksums.txt --clobber
+          else
+            gh release create "${TAG}" *.tar.gz *.zip checksums.txt \
+              --title "${TAG}" \
+              --generate-notes
+          fi
+      - name: Update Homebrew tap (Formula + Cask)
+        if: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          sha_of() {
+            awk -v f="$1" '$2 == f { print $1 }' dist/checksums.txt
+          }
+          SHA_DARWIN_ARM64="$(sha_of "aws-vpn-cli_${VERSION}_darwin_arm64.tar.gz")"
+          SHA_DARWIN_AMD64="$(sha_of "aws-vpn-cli_${VERSION}_darwin_amd64.tar.gz")"
+          SHA_LINUX_ARM64="$(sha_of "aws-vpn-cli_${VERSION}_linux_arm64.tar.gz")"
+          SHA_LINUX_AMD64="$(sha_of "aws-vpn-cli_${VERSION}_linux_amd64.tar.gz")"
+          SHA_MENUBAR_ZIP="$(sha_of "AWSVPNMenuBar_${VERSION}_macos.zip")"
+
+          SSH_KEY="${RUNNER_TEMP}/homebrew_tap_deploy_key"
+          printf '%s\n' "${DEPLOY_KEY}" > "${SSH_KEY}"
+          chmod 600 "${SSH_KEY}"
+          trap 'rm -f "${SSH_KEY}"' EXIT
+
+          export GIT_SSH_COMMAND="ssh -i ${SSH_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          TAP_DIR="${RUNNER_TEMP}/homebrew-tap"
+          git clone git@github.com:camescasse/homebrew-tap.git "${TAP_DIR}"
+          mkdir -p "${TAP_DIR}/Formula" "${TAP_DIR}/Casks"
+
+          cat > "${TAP_DIR}/Formula/aws-vpn-cli.rb" <<EOF
+          class AwsVpnCli < Formula
+            desc "Standalone, zero-dependency AWS Client VPN CLI and daemon"
+            homepage "https://github.com/camescasse/aws-vpn-cli"
+            version "${VERSION}"
+            license "MIT"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/camescasse/aws-vpn-cli/releases/download/${TAG}/aws-vpn-cli_${VERSION}_darwin_arm64.tar.gz"
+                sha256 "${SHA_DARWIN_ARM64}"
+              else
+                url "https://github.com/camescasse/aws-vpn-cli/releases/download/${TAG}/aws-vpn-cli_${VERSION}_darwin_amd64.tar.gz"
+                sha256 "${SHA_DARWIN_AMD64}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.arm?
+                url "https://github.com/camescasse/aws-vpn-cli/releases/download/${TAG}/aws-vpn-cli_${VERSION}_linux_arm64.tar.gz"
+                sha256 "${SHA_LINUX_ARM64}"
+              else
+                url "https://github.com/camescasse/aws-vpn-cli/releases/download/${TAG}/aws-vpn-cli_${VERSION}_linux_amd64.tar.gz"
+                sha256 "${SHA_LINUX_AMD64}"
+              end
+            end
+
+            def install
+              bin.install "aws-vpn-cli"
+            end
+
+            service do
+              run OS.mac? ? [opt_bin/"aws-vpn-cli", "daemon", "--group", "staff"] : [opt_bin/"aws-vpn-cli", "daemon"]
+              keep_alive true
+              require_root true
+              log_path var/"log/aws-vpn-cli.log"
+              error_log_path var/"log/aws-vpn-cli.log"
+            end
+
+            def caveats
+              <<~EOS
+                Start the background VPN daemon so unprivileged CLI & Menu Bar clients work without sudo:
+                  sudo brew services start aws-vpn-cli
+                Or install the LaunchDaemon directly on macOS:
+                  sudo #{opt_bin}/aws-vpn-cli service install --group staff
+              EOS
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/aws-vpn-cli version")
+            end
+          end
+          EOF
+
+          cat > "${TAP_DIR}/Casks/aws-vpn-menubar.rb" <<EOF
+          cask "aws-vpn-menubar" do
+            version "${VERSION}"
+            sha256 "${SHA_MENUBAR_ZIP}"
+
+            url "https://github.com/camescasse/aws-vpn-cli/releases/download/${TAG}/AWSVPNMenuBar_${VERSION}_macos.zip"
+            name "AWS VPN Menu Bar"
+            desc "Native macOS menu bar utility for aws-vpn-cli"
+            homepage "https://github.com/camescasse/aws-vpn-cli"
+
+            depends_on macos: ">= :ventura"
+
+            app "AWSVPNMenuBar.app"
+
+            uninstall quit: "dev.awsvpncli.menubar"
+
+            caveats <<~EOS
+              AWSVPNMenuBar connects to the aws-vpn-cli daemon at /var/run/aws-vpn-cli/daemon.sock.
+              Install and start the CLI daemon if you haven't already:
+                brew install camescasse/tap/aws-vpn-cli
+                sudo brew services start aws-vpn-cli
+            EOS
+          end
+          EOF
+
+          cd "${TAP_DIR}"
+          git config user.name "aws-vpn-cli-release-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add Formula/aws-vpn-cli.rb Casks/aws-vpn-menubar.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew tap already up to date for ${TAG}"
+          else
+            git commit -m "chore: update aws-vpn-cli & aws-vpn-menubar to ${TAG}"
+            git push origin HEAD
+          fi

@@ -10,47 +10,72 @@ INSTALL_DIR="${INSTALL_DIR:-${HOME}/Applications}"
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [--install] [--launch | --no-launch]
+Usage: $(basename "$0") [--install] [--launch | --no-launch] [--universal] [--version <ver>] [--sign <identity>] [--zip <path>]
 
-  (no option)   Build the release binary and assemble .build/${APP_NAME}.app.
-  --install     Also install the bundle into \${INSTALL_DIR} (default: ~/Applications).
-                A running instance stops before the install and starts again after it.
-  --launch      Start the app after the build.
-  --no-launch   Do not start the app, also if an instance was running.
+  (no option)       Build the release binary and assemble .build/${APP_NAME}.app.
+  --install         Also install the bundle into \${INSTALL_DIR} (default: ~/Applications).
+                    A running instance stops before the install and starts again after it.
+  --launch          Start the app after the build.
+  --no-launch       Do not start the app, even if an instance was running.
+  --universal       Build a universal macOS binary (arm64 + x86_64).
+  --version <ver>   Override CFBundleShortVersionString (default: git tag or 0.1.0).
+  --sign <identity> Code-sign with Developer ID identity + hardened runtime + timestamp
+                    (default: ad-hoc "-" unless SIGN_IDENTITY env var is set).
+  --zip <path>      Archive the assembled .app with ditto -c -k --keepParent.
 EOF
 }
 
 INSTALL=0
 LAUNCH=auto
+UNIVERSAL=0
+VERSION_OVERRIDE=""
+SIGN_IDENTITY="${SIGN_IDENTITY:-}"
+ZIP_PATH=""
 
-for arg in "$@"; do
-    case "$arg" in
-        --install) INSTALL=1 ;;
-        --launch) LAUNCH=yes ;;
-        --no-launch) LAUNCH=no ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --install) INSTALL=1; shift ;;
+        --launch) LAUNCH=yes; shift ;;
+        --no-launch) LAUNCH=no; shift ;;
+        --universal) UNIVERSAL=1; shift ;;
+        --version) VERSION_OVERRIDE="${2:-}"; shift 2 ;;
+        --sign) SIGN_IDENTITY="${2:-}"; shift 2 ;;
+        --zip) ZIP_PATH="${2:-}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
-        *) echo "Unknown argument: $arg" >&2; usage >&2; exit 1 ;;
+        *) echo "Unknown argument: $1" >&2; usage >&2; exit 1 ;;
     esac
 done
 
-echo "==> Building ${APP_NAME} (release)..."
 cd "${PKG_DIR}"
-swift build -c release
 
-BIN_DIR="$(swift build -c release --show-bin-path)"
+SWIFT_BUILD_ARGS=(-c release)
+if [[ "${UNIVERSAL}" -eq 1 ]]; then
+    echo "==> Building ${APP_NAME} (universal arm64 + x86_64 release)..."
+    SWIFT_BUILD_ARGS+=(--arch arm64 --arch x86_64)
+else
+    echo "==> Building ${APP_NAME} (release)..."
+fi
+
+swift build "${SWIFT_BUILD_ARGS[@]}"
+
+BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
 BIN_PATH="${BIN_DIR}/${APP_NAME}"
 if [[ ! -x "${BIN_PATH}" ]]; then
     echo "error: built binary not found at ${BIN_PATH}" >&2
     exit 1
 fi
 
-VERSION="$(git -C "${PKG_DIR}" describe --tags --exact-match 2>/dev/null || echo "0.1.0")"
+if [[ -n "${VERSION_OVERRIDE}" ]]; then
+    VERSION="${VERSION_OVERRIDE}"
+else
+    VERSION="$(git -C "${PKG_DIR}" describe --tags --exact-match 2>/dev/null || echo "0.1.0")"
+fi
 SHORT_VERSION="${VERSION#v}"
 BUILD_NUMBER="$(git -C "${PKG_DIR}" rev-parse --short HEAD 2>/dev/null || echo "1")"
 
 # Assemble and sign the bundle in the build directory. The install step copies it.
 STAGED_BUNDLE="${PKG_DIR}/.build/${APP_NAME}.app"
-echo "==> Assembling ${STAGED_BUNDLE}..."
+echo "==> Assembling ${STAGED_BUNDLE} (version ${SHORT_VERSION}, build ${BUILD_NUMBER})..."
 rm -rf "${STAGED_BUNDLE}"
 mkdir -p "${STAGED_BUNDLE}/Contents/MacOS" "${STAGED_BUNDLE}/Contents/Resources"
 cp "${BIN_PATH}" "${STAGED_BUNDLE}/Contents/MacOS/${APP_NAME}"
@@ -91,8 +116,21 @@ cat > "${STAGED_BUNDLE}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> Ad-hoc signing ${STAGED_BUNDLE}..."
-codesign --force --deep --sign - "${STAGED_BUNDLE}"
+if [[ -n "${SIGN_IDENTITY}" ]]; then
+    echo "==> Signing ${STAGED_BUNDLE} with Developer ID (${SIGN_IDENTITY})..."
+    codesign --force --deep --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${STAGED_BUNDLE}"
+    codesign --verify --deep --strict --verbose=2 "${STAGED_BUNDLE}"
+else
+    echo "==> Ad-hoc signing ${STAGED_BUNDLE}..."
+    codesign --force --deep --sign - "${STAGED_BUNDLE}"
+fi
+
+if [[ -n "${ZIP_PATH}" ]]; then
+    echo "==> Archiving ${STAGED_BUNDLE} -> ${ZIP_PATH}..."
+    mkdir -p "$(dirname "${ZIP_PATH}")"
+    rm -f "${ZIP_PATH}"
+    ditto -c -k --keepParent "${STAGED_BUNDLE}" "${ZIP_PATH}"
+fi
 
 APP_BUNDLE="${STAGED_BUNDLE}"
 WAS_RUNNING=0

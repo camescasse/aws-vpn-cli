@@ -86,7 +86,7 @@ brews:
     repository:
       owner: camescasse
       name: homebrew-tap
-      branch: main
+      branch: master
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Formula
     homepage: https://github.com/camescasse/aws-vpn-cli
@@ -99,7 +99,7 @@ brews:
     install: |
       bin.install "aws-vpn-cli"
     service: |
-      run [opt_bin/"aws-vpn-cli", "daemon"]
+      run [opt_bin/"aws-vpn-cli", "daemon", "--group", "staff"]
       keep_alive true
       require_root true
       log_path var/"log/aws-vpn-cli.log"

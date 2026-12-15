@@ -43,10 +43,14 @@ sudo systemctl enable --now aws-vpn-cli.service
 ### macOS (Homebrew)
 
 ```bash
+# CLI + root daemon
 brew install camescasse/tap/aws-vpn-cli
 sudo brew services start aws-vpn-cli
 # or install the LaunchDaemon directly:
 sudo aws-vpn-cli service install --group staff
+
+# Native SwiftUI Menu Bar app (signed & notarized)
+brew install --cask camescasse/tap/aws-vpn-menubar
 ```
 
 ### Self-Update

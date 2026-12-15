@@ -1,15 +1,22 @@
-# Maintainer: camescasse <https://github.com/camescasse>
+# Maintainer: Eric Camescasse <https://github.com/camescasse>
 
 pkgname=aws-vpn-cli
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Standalone, zero-dependency AWS Client VPN CLI and daemon"
+pkgdesc="Standalone, zero-dependency AWS Client VPN CLI, daemon, and Waybar GTK3 panel"
 arch=('x86_64' 'aarch64')
 url="https://github.com/camescasse/aws-vpn-cli"
 license=('MIT')
 depends=()
 optdepends=(
-  'systemd: for running the background VPN daemon and systemd-resolved DNS'
+  'systemd: for running the background VPN daemon and systemd-resolved split DNS'
+  'waybar: for the top-bar VPN status indicator'
+  'python: for the Waybar GTK3 layer-shell popover panel (aws-vpn-panel)'
+  'python-gobject: for the Waybar GTK3 layer-shell popover panel'
+  'gtk3: for the Waybar GTK3 layer-shell popover panel'
+  'gtk-layer-shell: for anchoring the Waybar popover panel on Wayland/Hyprland'
+  'wl-clipboard: for one-click Copy IP in the Waybar panel'
+  'libnotify: for desktop notifications on quick-toggle/copy actions'
 )
 makedepends=('go')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
@@ -50,11 +57,23 @@ check() {
 package() {
   cd "${srcdir}/${pkgname}-${pkgver}"
 
+  # Core Go CLI & daemon binary + systemd units
   install -Dm755 "build/${pkgname}" "${pkgdir}/usr/bin/${pkgname}"
   install -Dm644 "build/${pkgname}.service" "${pkgdir}/usr/lib/systemd/system/${pkgname}.service"
   install -Dm644 "packaging/systemd/${pkgname}.tmpfiles.conf" "${pkgdir}/usr/lib/tmpfiles.d/${pkgname}.conf"
+
+  # Waybar GTK3 layer-shell panel (aws-vpn-panel resolves awsvpn_panel next to its realpath)
+  install -Dm755 "linux/waybar/aws-vpn-panel" "${pkgdir}/usr/lib/${pkgname}/aws-vpn-panel"
+  install -dm755 "${pkgdir}/usr/lib/${pkgname}/awsvpn_panel"
+  cp -a linux/waybar/awsvpn_panel/. "${pkgdir}/usr/lib/${pkgname}/awsvpn_panel/"
+  find "${pkgdir}/usr/lib/${pkgname}/awsvpn_panel" -type d -name '__pycache__' -exec rm -rf {} +
+  find "${pkgdir}/usr/lib/${pkgname}/awsvpn_panel" -type f -name '*.pyc' -delete
+  ln -s "/usr/lib/${pkgname}/aws-vpn-panel" "${pkgdir}/usr/bin/aws-vpn-panel"
+
+  # Waybar example module, CSS, and docs
+  install -Dm644 linux/waybar/waybar/module.jsonc "${pkgdir}/usr/share/${pkgname}/waybar/module.jsonc"
+  install -Dm644 linux/waybar/waybar/style.css "${pkgdir}/usr/share/${pkgname}/waybar/style.css"
+  install -Dm644 linux/waybar/README.md "${pkgdir}/usr/share/doc/${pkgname}/waybar.md"
   install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
-  if [[ -f LICENSE ]]; then
-    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
-  fi
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }
