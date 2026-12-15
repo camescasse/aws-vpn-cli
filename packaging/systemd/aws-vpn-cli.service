@@ -1,0 +1,39 @@
+[Unit]
+Description=AWS Client VPN Daemon (aws-vpn-cli)
+Documentation=https://github.com/camescasse/aws-vpn-cli
+After=network-online.target
+After=systemd-resolved.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/aws-vpn-cli daemon
+Restart=on-failure
+RestartSec=3s
+
+RuntimeDirectory=aws-vpn-cli
+RuntimeDirectoryMode=0755
+
+# Least-privilege capabilities required for TUN, routing/netlink, DNS, and socket/profile access.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_DAC_OVERRIDE
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# Filesystem & kernel hardening.
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/aws-vpn-cli /etc
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

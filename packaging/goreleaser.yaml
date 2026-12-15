@@ -1,0 +1,108 @@
+version: 2
+
+project_name: aws-vpn-cli
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: aws-vpn-cli-linux
+    main: ./cmd/aws-vpn-cli
+    binary: aws-vpn-cli
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/camescasse/aws-vpn-cli/internal/version.Version=v{{ .Version }}
+      - -X github.com/camescasse/aws-vpn-cli/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/camescasse/aws-vpn-cli/internal/version.Date={{ .Date }}
+
+  # macOS builds enable CGO to link Apple SystemConfiguration and IOKit frameworks.
+  - id: aws-vpn-cli-darwin
+    main: ./cmd/aws-vpn-cli
+    binary: aws-vpn-cli
+    env:
+      - CGO_ENABLED=1
+    goos:
+      - darwin
+    goarch:
+      - arm64
+      - amd64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/camescasse/aws-vpn-cli/internal/version.Version=v{{ .Version }}
+      - -X github.com/camescasse/aws-vpn-cli/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/camescasse/aws-vpn-cli/internal/version.Date={{ .Date }}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    # Matches internal/updater's AssetName convention:
+    # aws-vpn-cli_<version>_<os>_<arch>.tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE*
+      - src: packaging/systemd/*
+        dst: packaging/systemd
+        strip_parent: true
+      - src: packaging/launchd/*
+        dst: packaging/launchd
+        strip_parent: true
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  github:
+    owner: camescasse
+    name: aws-vpn-cli
+
+brews:
+  - name: aws-vpn-cli
+    repository:
+      owner: camescasse
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: https://github.com/camescasse/aws-vpn-cli
+    description: Standalone, zero-dependency AWS Client VPN CLI and daemon
+    license: MIT
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    commit_msg_template: "Brew formula update for {{ .ProjectName }} version {{ .Tag }}"
+    install: |
+      bin.install "aws-vpn-cli"
+    service: |
+      run [opt_bin/"aws-vpn-cli", "daemon"]
+      keep_alive true
+      require_root true
+      log_path var/"log/aws-vpn-cli.log"
+      error_log_path var/"log/aws-vpn-cli.log"
+    test: |
+      assert_match version.to_s, shell_output("#{bin}/aws-vpn-cli version")

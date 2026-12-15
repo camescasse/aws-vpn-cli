@@ -1,0 +1,60 @@
+# Maintainer: camescasse <https://github.com/camescasse>
+
+pkgname=aws-vpn-cli
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Standalone, zero-dependency AWS Client VPN CLI and daemon"
+arch=('x86_64' 'aarch64')
+url="https://github.com/camescasse/aws-vpn-cli"
+license=('MIT')
+depends=()
+optdepends=(
+  'systemd: for running the background VPN daemon and systemd-resolved DNS'
+)
+makedepends=('go')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+# Update with `updpkgsums` when publishing a tagged release.
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  mkdir -p build
+  go mod download
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  export CGO_ENABLED=0
+  export GOFLAGS="-buildmode=pie -trimpath -mod=readonly -modcacherw"
+
+  local _build_date
+  _build_date="$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%dT%H:%M:%SZ)"
+  local _ldflags="-s -w \
+    -X github.com/camescasse/aws-vpn-cli/internal/version.Version=v${pkgver} \
+    -X github.com/camescasse/aws-vpn-cli/internal/version.Commit=v${pkgver} \
+    -X github.com/camescasse/aws-vpn-cli/internal/version.Date=${_build_date}"
+
+  go build -o "build/${pkgname}" -ldflags "${_ldflags}" ./cmd/aws-vpn-cli
+
+  # Adjust ExecStart path from /usr/local/bin to /usr/bin for Arch package layout.
+  sed 's|/usr/local/bin/aws-vpn-cli|/usr/bin/aws-vpn-cli|g' \
+    "packaging/systemd/${pkgname}.service" > "build/${pkgname}.service"
+}
+
+check() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  go test ./...
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  install -Dm755 "build/${pkgname}" "${pkgdir}/usr/bin/${pkgname}"
+  install -Dm644 "build/${pkgname}.service" "${pkgdir}/usr/lib/systemd/system/${pkgname}.service"
+  install -Dm644 "packaging/systemd/${pkgname}.tmpfiles.conf" "${pkgdir}/usr/lib/tmpfiles.d/${pkgname}.conf"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  if [[ -f LICENSE ]]; then
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  fi
+}
