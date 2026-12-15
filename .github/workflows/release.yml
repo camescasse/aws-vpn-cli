@@ -25,10 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
       - id: vars
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
           COMMIT="$(git rev-parse --short HEAD)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -242,13 +242,16 @@ jobs:
               --generate-notes
           fi
       - name: Update Homebrew tap (Formula + Cask)
-        if: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
         env:
           TAG: ${{ needs.meta.outputs.tag }}
           VERSION: ${{ needs.meta.outputs.version }}
           DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         run: |
           set -euo pipefail
+          if [[ -z "${DEPLOY_KEY}" ]]; then
+            echo "HOMEBREW_TAP_DEPLOY_KEY not set; skipping Homebrew tap update."
+            exit 0
+          fi
           sha_of() {
             awk -v f="$1" '$2 == f { print $1 }' dist/checksums.txt
           }
