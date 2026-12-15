@@ -44,3 +44,8 @@ jobs:
           CGO_ENABLED=1 go vet ./...
           CGO_ENABLED=1 go build ./cmd/aws-vpn-cli
           CGO_ENABLED=1 go test -race -count=1 ./...
+      - name: Build & Test macOS Menu Bar App (Swift)
+        working-directory: macos/AWSVPNMenuBar
+        run: |
+          swift test
+          swift build
