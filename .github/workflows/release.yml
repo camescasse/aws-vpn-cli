@@ -11,8 +11,9 @@ on:
         required: true
         type: string
 
+# Only the publish job can write to the repository.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   meta:
@@ -27,8 +28,15 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
       - id: vars
+        env:
+          # Pass the tag through the environment. A direct expression in the
+          # script would let a crafted tag name run shell commands.
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ ! "${TAG}" =~ ^v[0-9A-Za-z.+-]+$ ]]; then
+            echo "::error::invalid release tag '${TAG}'"
+            exit 1
+          fi
           VERSION="${TAG#v}"
           COMMIT="$(git rev-parse --short HEAD)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -217,6 +225,8 @@ jobs:
   publish:
     needs: [meta, build-linux, build-macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -226,18 +236,37 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
-      - name: Generate SHA-256 checksums and publish GitHub Release
+      - name: Generate SHA-256 checksums, sign them, and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.meta.outputs.tag }}
+          # Ed25519 private key (PEM). The public key is in internal/updater/updater.go.
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
+          set -euo pipefail
           cd dist
           sha256sum *.tar.gz *.zip > checksums.txt
           cat checksums.txt
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" *.tar.gz *.zip checksums.txt --clobber
+
+          ASSETS=(*.tar.gz *.zip checksums.txt)
+          if [[ -n "${RELEASE_SIGNING_KEY}" ]]; then
+            KEY_PATH="${RUNNER_TEMP}/release-signing-key.pem"
+            trap 'rm -f "${KEY_PATH}"' EXIT
+            (umask 077; printf '%s\n' "${RELEASE_SIGNING_KEY}" > "${KEY_PATH}")
+            openssl pkeyutl -sign -inkey "${KEY_PATH}" -rawin -in checksums.txt | base64 -w0 > checksums.txt.sig
+            openssl pkey -in "${KEY_PATH}" -pubout -out "${RUNNER_TEMP}/release-signing-pub.pem"
+            base64 -d checksums.txt.sig > "${RUNNER_TEMP}/checksums.sig.bin"
+            openssl pkeyutl -verify -pubin -inkey "${RUNNER_TEMP}/release-signing-pub.pem" -rawin \
+              -in checksums.txt -sigfile "${RUNNER_TEMP}/checksums.sig.bin"
+            ASSETS+=(checksums.txt.sig)
           else
-            gh release create "${TAG}" *.tar.gz *.zip checksums.txt \
+            echo "::warning::RELEASE_SIGNING_KEY is not set. The release is not signed, and 'aws-vpn-cli update' will refuse it."
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${TAG}" "${ASSETS[@]}" \
               --title "${TAG}" \
               --generate-notes
           fi

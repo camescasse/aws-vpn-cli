@@ -48,6 +48,7 @@ type reconnectSpec struct {
 	authMode  string
 	creds     ovpn.Credentials
 	options   ipc.ConnectOptions
+	endpoint  *ovpn.ResolvedEndpoint
 }
 
 type tunnelAttempt struct {
@@ -83,6 +84,19 @@ type vpnSession struct {
 	credsCh       chan ovpn.Credentials
 	banners       []string
 	status        ipc.Status
+	// lastEndpoint is the server address of the last successful handshake. A
+	// reconnect uses it when the kill switch blocks DNS.
+	lastEndpoint *ovpn.ResolvedEndpoint
+}
+
+func (s *vpnSession) getLastEndpoint() *ovpn.ResolvedEndpoint {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastEndpoint == nil {
+		return nil
+	}
+	ep := *s.lastEndpoint
+	return &ep
 }
 
 func (s *vpnSession) setAwaitingSAML(ch chan string) {
@@ -164,6 +178,9 @@ type controllerConfig struct {
 	resolver   ovpn.Resolver
 	samlBindIP string
 	logger     *slog.Logger
+	// trusted reports whether a profile fingerprint is approved. Nil turns the
+	// check off.
+	trusted func(fingerprint string) (bool, error)
 }
 
 // Controller implements ipc.Handler and orchestrates the full VPN session
@@ -177,6 +194,7 @@ type Controller struct {
 	resolver   ovpn.Resolver
 	samlBindIP string
 	logger     *slog.Logger
+	trusted    func(fingerprint string) (bool, error)
 
 	reconnectBaseDelay time.Duration
 	reconnectMaxDelay  time.Duration
@@ -221,6 +239,7 @@ func newController(cfg controllerConfig) *Controller {
 		resolver:           cfg.resolver,
 		samlBindIP:         cfg.samlBindIP,
 		logger:             cfg.logger,
+		trusted:            cfg.trusted,
 		reconnectBaseDelay: defaultReconnectBaseDelay,
 		reconnectMaxDelay:  defaultReconnectMaxDelay,
 		daemonCtx:          dCtx,
@@ -297,7 +316,7 @@ func (c *Controller) liveStats() (rx, tx uint64, connected bool) {
 }
 
 // Connect implements ipc.Handler.
-func (c *Controller) Connect(_ context.Context, _ ipc.PeerCred, req ipc.ConnectRequest) (ipc.ConnectResponse, error) {
+func (c *Controller) Connect(_ context.Context, cred ipc.PeerCred, req ipc.ConnectRequest) (ipc.ConnectResponse, error) {
 	if strings.TrimSpace(req.Config) == "" {
 		return ipc.ConnectResponse{}, ipc.ErrBadRequest(ipc.ErrCodeBadRequest, "config is required")
 	}
@@ -305,6 +324,12 @@ func (c *Controller) Connect(_ context.Context, _ ipc.PeerCred, req ipc.ConnectR
 	parsedCfg, err := ovpn.ParseConfig(req.Config)
 	if err != nil {
 		return ipc.ConnectResponse{}, ipc.ErrBadRequest(ipc.ErrCodeBadRequest, fmt.Sprintf("invalid ovpn config: %v", err))
+	}
+	if err := parsedCfg.CheckServerIdentity(); err != nil {
+		return ipc.ConnectResponse{}, ipc.ErrBadRequest(ipc.ErrCodeBadRequest, fmt.Sprintf("invalid ovpn config: %v", err))
+	}
+	if err := c.authorizeProfile(cred, parsedCfg); err != nil {
+		return ipc.ConnectResponse{}, err
 	}
 
 	c.opMu.Lock()
@@ -334,6 +359,10 @@ func (c *Controller) Connect(_ context.Context, _ ipc.PeerCred, req ipc.ConnectR
 	c.wakeSpec = nil
 	c.mu.Unlock()
 
+	// A new sign-in needs DNS and, for SAML, the browser. Release a kill
+	// switch that an earlier session left active.
+	c.releaseGuard()
+
 	var initialCreds ovpn.Credentials
 	if req.Auth != nil {
 		initialCreds = ovpn.Credentials{
@@ -343,7 +372,7 @@ func (c *Controller) Connect(_ context.Context, _ ipc.PeerCred, req ipc.ConnectR
 		}
 	}
 
-	sess, st, err := c.startSessionLocked(req.Profile, req.Config, parsedCfg, initialCreds, req.Options, false)
+	sess, st, err := c.startSessionLocked(req.Profile, req.Config, parsedCfg, initialCreds, req.Options, false, nil)
 	if err != nil {
 		return ipc.ConnectResponse{}, err
 	}
@@ -424,7 +453,63 @@ func (c *Controller) Disconnect(ctx context.Context, _ ipc.PeerCred) (ipc.Status
 		c.stopAndWait(existing, stopReasonUserDisconnect)
 	}
 
+	// An explicit disconnect always opens the network again, also when the
+	// session ended earlier and only the kill switch remains.
+	c.releaseGuard()
+	c.mu.Lock()
+	if c.active == nil && c.hub.Latest().KillSwitchActive {
+		c.hub.Publish(ipc.Status{State: ipc.StateDisconnected})
+	}
+	c.mu.Unlock()
+
 	return c.Status(ctx), nil
+}
+
+// authorizeProfile rejects a profile that no administrator approved. Root can
+// always connect: root can also change the approved list.
+func (c *Controller) authorizeProfile(cred ipc.PeerCred, cfg *ovpn.Config) error {
+	if c.trusted == nil || (cred.Known && cred.UID == 0) {
+		return nil
+	}
+	fingerprint := cfg.TrustFingerprint()
+	ok, err := c.trusted(fingerprint)
+	if err != nil {
+		return ipc.NewHTTPStatusError(http.StatusInternalServerError, ipc.ErrCodeInternal,
+			fmt.Sprintf("cannot read the trusted profile list: %v", err))
+	}
+	if !ok {
+		return ipc.ErrForbidden(ipc.ErrCodeUntrustedProfile,
+			"this profile is not approved; an administrator must run: sudo aws-vpn-cli trust add <profile>")
+	}
+	return nil
+}
+
+func (c *Controller) releaseGuard() {
+	if c.netCfg == nil {
+		return
+	}
+	if err := c.netCfg.ReleaseGuard(); err != nil {
+		c.logger.Warn("release kill switch failed", "err", err)
+	}
+}
+
+func (c *Controller) guardEngaged() bool {
+	return c.netCfg != nil && c.netCfg.GuardEngaged()
+}
+
+// keepGuard reports whether the kill switch must stay active when the tunnel
+// of sess stops. Only an explicit request from the user or a daemon stop
+// opens the network.
+func (c *Controller) keepGuard(sess *vpnSession) bool {
+	if sess.options.NoKillSwitch {
+		return false
+	}
+	switch sess.getStopReason() {
+	case stopReasonUserDisconnect, stopReasonReplace, stopReasonDaemonShutdown:
+		return false
+	default:
+		return true
+	}
 }
 
 // Close shuts down the netmon watcher and cleanly tears down any active session.
@@ -454,6 +539,8 @@ func (c *Controller) Close(_ context.Context) error {
 	if existing != nil {
 		c.stopAndWait(existing, stopReasonDaemonShutdown)
 	}
+	// Without the daemon, nobody can release the kill switch.
+	c.releaseGuard()
 	return nil
 }
 
@@ -466,6 +553,7 @@ func (c *Controller) startSessionLocked(
 	creds ovpn.Credentials,
 	options ipc.ConnectOptions,
 	asReconnect bool,
+	lastEndpoint *ovpn.ResolvedEndpoint,
 ) (*vpnSession, ipc.Status, error) {
 	sessionID, err := newSessionID()
 	if err != nil {
@@ -500,6 +588,7 @@ func (c *Controller) startSessionLocked(
 		netDropCh:        make(chan error, 1),
 		creds:            creds,
 		status:           cloneStatus(initialStatus),
+		lastEndpoint:     lastEndpoint,
 	}
 
 	c.mu.Lock()
@@ -546,6 +635,8 @@ func (c *Controller) publishSessionStatus(sess *vpnSession, mutate func(*ipc.Sta
 	prevState := sess.status.State
 	next := cloneStatus(sess.status)
 	mutate(&next)
+	next.KillSwitchActive = c.guardEngaged() &&
+		next.State != ipc.StateConnected && next.State != ipc.StateConfiguring
 	sess.status = cloneStatus(next)
 	sess.mu.Unlock()
 
@@ -610,8 +701,14 @@ func (c *Controller) handleSleep(ev netmon.Event) {
 	if !sess.cfg.AuthFederate && !c.closed {
 		sess.mu.Lock()
 		savedCreds := sess.creds
+		var savedEndpoint *ovpn.ResolvedEndpoint
+		if sess.lastEndpoint != nil {
+			ep := *sess.lastEndpoint
+			savedEndpoint = &ep
+		}
 		sess.mu.Unlock()
 		c.wakeSpec = &reconnectSpec{
+			endpoint:  savedEndpoint,
 			profile:   sess.profile,
 			rawConfig: sess.rawConfig,
 			cfg:       sess.cfg,
@@ -651,7 +748,7 @@ func (c *Controller) handleWake(ev netmon.Event) {
 		"reason", ev.Reason,
 	)
 
-	if _, _, err := c.startSessionLocked(spec.profile, spec.rawConfig, spec.cfg, spec.creds, spec.options, true); err != nil {
+	if _, _, err := c.startSessionLocked(spec.profile, spec.rawConfig, spec.cfg, spec.creds, spec.options, true, spec.endpoint); err != nil {
 		c.logger.Warn("failed to restart VPN session on system wake", "profile", spec.profile, "err", err)
 	}
 }
@@ -706,9 +803,19 @@ func (c *Controller) runSession(sess *vpnSession) {
 		c.mu.Lock()
 		if c.active == sess {
 			c.active = nil
+			blocked := c.guardEngaged()
+			if blocked {
+				const hint = "kill switch active: VPN routes stay blocked until you reconnect or disconnect"
+				if finalErr == "" {
+					finalErr = hint
+				} else {
+					finalErr += " (" + hint + ")"
+				}
+			}
 			c.hub.Publish(ipc.Status{
-				State:     ipc.StateDisconnected,
-				LastError: finalErr,
+				State:            ipc.StateDisconnected,
+				LastError:        finalErr,
+				KillSwitchActive: blocked,
 			})
 		}
 		c.mu.Unlock()
@@ -798,7 +905,7 @@ func (c *Controller) runSession(sess *vpnSession) {
 			})
 		}
 
-		c.teardownAttempt(sess, attempt)
+		c.teardownAttempt(sess, attempt, c.keepGuard(sess))
 
 		if sessionCanceled || sess.ctx.Err() != nil {
 			finalErr = c.stopErrorMessage(sess)
@@ -895,6 +1002,11 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 		}
 	}
 
+	var pinned *ovpn.ResolvedEndpoint
+	if c.guardEngaged() {
+		pinned = sess.getLastEndpoint()
+	}
+
 	client, err := ovpn.NewClient(ovpn.ClientOptions{
 		Config:      sess.cfg,
 		Credentials: creds,
@@ -903,6 +1015,9 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 		Version:     version.Version,
 		Resolver:    c.resolver,
 		Dialer:      c.dialer,
+		// The kill switch can block DNS. The last server address then still
+		// permits a reconnect.
+		PinnedEndpoint: pinned,
 		OnBanner: func(msg string) {
 			if sess.addBanner(msg) {
 				banners := sess.snapshotBanners()
@@ -912,7 +1027,7 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 			}
 		},
 		OnDebug: func(msg string) {
-			c.logger.Info("ovpn wire", "session_id", sess.id, "detail", msg)
+			c.logger.Debug("ovpn wire", "session_id", sess.id, "detail", msg)
 		},
 	})
 	if err != nil {
@@ -931,6 +1046,10 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 	}
 
 	ep := client.Endpoint()
+	sess.mu.Lock()
+	epCopy := ep
+	sess.lastEndpoint = &epCopy
+	sess.mu.Unlock()
 	serverIP := ep.AddrPort.Addr().Unmap()
 	serverPort := ep.AddrPort.Port()
 	protoStr := string(ep.Proto)
@@ -1008,7 +1127,7 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 
 	// If session was canceled while applying network configuration, revert cleanly right away.
 	if sess.ctx.Err() != nil {
-		c.teardownAttempt(sess, attempt)
+		c.teardownAttempt(sess, attempt, c.keepGuard(sess))
 		return nil, sess.ctx.Err()
 	}
 
@@ -1127,7 +1246,7 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 	return attempt, nil
 }
 
-func (c *Controller) teardownAttempt(sess *vpnSession, attempt *tunnelAttempt) {
+func (c *Controller) teardownAttempt(sess *vpnSession, attempt *tunnelAttempt, keepGuard bool) {
 	if attempt == nil {
 		return
 	}
@@ -1152,7 +1271,13 @@ func (c *Controller) teardownAttempt(sess *vpnSession, attempt *tunnelAttempt) {
 	//    exists and remains ignored by netmon.
 	if c.netCfg != nil {
 		revertCtx, cancel := context.WithTimeout(context.Background(), defaultNetCfgTimeout)
-		if err := c.netCfg.Revert(revertCtx); err != nil {
+		var err error
+		if keepGuard {
+			err = c.netCfg.RevertKeepGuard(revertCtx)
+		} else {
+			err = c.netCfg.Revert(revertCtx)
+		}
+		if err != nil {
 			c.logger.Warn("netcfg revert encountered errors", "session_id", sess.id, "err", err)
 		}
 		cancel()

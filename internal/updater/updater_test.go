@@ -151,6 +151,8 @@ func TestCheck_UpToDateAndUpdateAvailable(t *testing.T) {
 				CurrentVersion: tc.currentVersion,
 				APIBaseURL:     srv.URL,
 				HTTPClient:     srv.Client(),
+				allowHTTP:      true,
+				skipSignature:  true,
 			}
 			rel, updateAvailable, err := u.Check(context.Background())
 			if err != nil {
@@ -202,6 +204,8 @@ func TestCheck_Errors(t *testing.T) {
 				CurrentVersion: "v0.1.0",
 				APIBaseURL:     srv.URL,
 				HTTPClient:     srv.Client(),
+				allowHTTP:      true,
+				skipSignature:  true,
 			}
 			rel, available, err := u.Check(context.Background())
 			if err == nil {
@@ -281,6 +285,8 @@ func TestApply_ValidUpgrade(t *testing.T) {
 		CurrentVersion: "v0.1.0",
 		APIBaseURL:     srv.URL,
 		HTTPClient:     srv.Client(),
+		allowHTTP:      true,
+		skipSignature:  true,
 		GOOS:           goos,
 		GOARCH:         goarch,
 	}
@@ -365,6 +371,8 @@ func TestApply_TamperedChecksumLeavesOriginalUntouched(t *testing.T) {
 	u := &Updater{
 		CurrentVersion: "v0.1.0",
 		HTTPClient:     srv.Client(),
+		allowHTTP:      true,
+		skipSignature:  true,
 		GOOS:           "linux",
 		GOARCH:         "amd64",
 	}
@@ -416,6 +424,8 @@ func TestApply_MissingAssetsAndHTTPErrors(t *testing.T) {
 	u := &Updater{
 		CurrentVersion: "v0.1.0",
 		HTTPClient:     srv.Client(),
+		allowHTTP:      true,
+		skipSignature:  true,
 		GOOS:           "linux",
 		GOARCH:         "amd64",
 	}
@@ -636,6 +646,8 @@ func TestApply_SecurityGuards(t *testing.T) {
 		u := &Updater{
 			CurrentVersion: "v0.1.0",
 			HTTPClient:     srv.Client(),
+			allowHTTP:      true,
+			skipSignature:  true,
 			GOOS:           "linux",
 			GOARCH:         "amd64",
 		}
@@ -738,6 +750,8 @@ func runApplyWithArchive(t *testing.T, archiveBytes []byte, configure func(*Upda
 	u := &Updater{
 		CurrentVersion: "v0.1.0",
 		HTTPClient:     srv.Client(),
+		allowHTTP:      true,
+		skipSignature:  true,
 		GOOS:           "linux",
 		GOARCH:         "amd64",
 	}

@@ -100,6 +100,9 @@ func writeStatusHuman(w io.Writer, st ipc.Status, now time.Time) {
 			fmt.Fprintf(w, "Banner:     %s\n", b)
 		}
 	}
+	if st.KillSwitchActive {
+		fmt.Fprintln(w, "Kill Switch: active (VPN routes are blocked; run `aws-vpn-cli down` to release them)")
+	}
 	if st.LastError != "" {
 		fmt.Fprintf(w, "Last Error: %s\n", st.LastError)
 	}

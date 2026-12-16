@@ -12,17 +12,20 @@ import (
 
 	"github.com/camescasse/aws-vpn-cli/internal/daemon"
 	"github.com/camescasse/aws-vpn-cli/internal/ipc"
+	"github.com/camescasse/aws-vpn-cli/internal/trust"
 )
 
 func (e *cliEnv) runDaemon(args []string) error {
-	fs := e.newFlagSet("daemon", "Usage: aws-vpn-cli daemon [--socket <path>] [--socket-mode 0660] [--group <group>] [--allowed-uids <uid,...>] [--read-only-open] [--state-file <path>] [--verbose]")
+	fs := e.newFlagSet("daemon", "Usage: aws-vpn-cli daemon [--socket <path>] [--socket-mode 0660] [--group <group>] [--allowed-uids <uid,...>] [--read-only-open] [--state-file <path>] [--trusted-profiles <path>] [--allow-untrusted-profiles] [--verbose]")
 	socketPath := fs.String("socket", ipc.DefaultSocketPath(), "Unix domain socket path")
 	socketModeStr := fs.String("socket-mode", "0660", "Unix socket file mode in octal (e.g. 0660 or 0666)")
 	socketGroup := fs.String("group", "", "group ownership for the Unix socket (e.g. wheel or vpn)")
 	allowedUIDsStr := fs.String("allowed-uids", "", "comma-separated UIDs allowed to invoke mutating IPC endpoints")
 	readOnlyOpen := fs.Bool("read-only-open", false, "allow read-only status/events access for all local users while restricting mutations")
 	statePath := fs.String("state-file", "", "crash-recovery state file path (default platform runtime path)")
-	verbose := fs.Bool("verbose", false, "enable debug logging")
+	trustedProfiles := fs.String("trusted-profiles", "", "approved-profile list written by `aws-vpn-cli trust add` (default "+trust.DefaultPath+")")
+	allowUntrusted := fs.Bool("allow-untrusted-profiles", false, "let users without root connect to profiles that no administrator approved")
+	verbose := fs.Bool("verbose", false, "enable debug logging (includes OpenVPN wire details)")
 
 	if err := parseInterspersedFlags(fs, args); err != nil {
 		return err
@@ -68,6 +71,9 @@ func (e *cliEnv) runDaemon(args []string) error {
 		ReadOnlyOpen: *readOnlyOpen,
 		StatePath:    *statePath,
 		Logger:       logger,
+
+		TrustedProfilesPath:    *trustedProfiles,
+		AllowUntrustedProfiles: *allowUntrusted,
 	})
 	if err != nil {
 		return err

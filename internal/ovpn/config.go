@@ -3,10 +3,15 @@ package ovpn
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -106,8 +111,14 @@ type Config struct {
 	CAPEM         []byte
 	CertPEM       []byte
 	KeyPEM        []byte
-	RemoteCertTLS string // e.g. "server"
+	RemoteCertTLS string // Always "server" after ParseConfig.
 	VerifyX509    *VerifyX509Name
+	TLSMinVersion uint16 // tls.VersionTLS12 or tls.VersionTLS13.
+
+	// LocalOptions holds routing and DNS directives from the profile (route,
+	// route-ipv6, redirect-gateway, ifconfig-ipv6, route-gateway, dhcp-option).
+	// The client applies them together with the options that the server pushes.
+	LocalOptions []string
 
 	// Authentication
 	AuthUserPass bool
@@ -204,6 +215,84 @@ var unsupportedDirectives = map[string]string{
 	"tls-crypt-v2": "tls-crypt-v2 is not used by AWS Client VPN and is unsupported",
 	"http-proxy":   "http-proxy is not supported",
 	"socks-proxy":  "socks-proxy is not supported",
+
+	// The client cannot obey these directives. A silent skip would change the
+	// routing or the server checks that the profile author expects.
+	"pull-filter":      "pull-filter is not supported",
+	"route-nopull":     "route-nopull is not supported",
+	"route-noexec":     "route-noexec is not supported",
+	"redirect-private": "redirect-private is not supported",
+	"tls-cipher":       "tls-cipher is not supported",
+	"tls-ciphersuites": "tls-ciphersuites is not supported",
+	"tls-groups":       "tls-groups is not supported",
+	"tls-version-max":  "tls-version-max is not supported",
+	"verify-hash":      "verify-hash is not supported",
+	"peer-fingerprint": "peer-fingerprint is not supported",
+	"crl-verify":       "crl-verify is not supported",
+	"remote-cert-eku":  "remote-cert-eku is not supported (remote-cert-tls server is always applied)",
+	"remote-cert-ku":   "remote-cert-ku is not supported (remote-cert-tls server is always applied)",
+	"ns-cert-type":     "ns-cert-type is not supported (remote-cert-tls server is always applied)",
+	"capath":           "capath is not supported",
+	"pkcs12":           "pkcs12 is not supported",
+	"extra-certs":      "extra-certs is not supported",
+}
+
+// ErrNoServerName is returned by CheckServerIdentity for a profile that does
+// not pin the server certificate name.
+var ErrNoServerName = errors.New("profile has no verify-x509-name directive; the server certificate name must be pinned")
+
+// CheckServerIdentity reports whether the profile pins the server identity.
+// The CA alone is not sufficient: AWS profiles frequently contain a public CA.
+func (c *Config) CheckServerIdentity() error {
+	if c.VerifyX509 == nil || strings.TrimSpace(c.VerifyX509.Name) == "" {
+		return ErrNoServerName
+	}
+	return nil
+}
+
+// TrustFingerprint returns a stable SHA-256 digest of the parts of the profile
+// that decide where traffic goes: the remotes, the CA, the server name checks
+// and the local routing and DNS options. Client certificates, keys and tuning
+// options are not included.
+func (c *Config) TrustFingerprint() string {
+	h := sha256.New()
+	h.Write([]byte("aws-vpn-cli-trust-v1\n"))
+
+	remotes := make([]string, 0, len(c.Remotes))
+	for _, r := range c.Remotes {
+		remotes = append(remotes, fmt.Sprintf("remote %s %d %s\n", strings.ToLower(r.Host), r.Port, r.Proto))
+	}
+	sort.Strings(remotes)
+	for _, r := range remotes {
+		h.Write([]byte(r))
+	}
+
+	rest := c.CAPEM
+	decoded := false
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		decoded = true
+		sum := sha256.Sum256(block.Bytes)
+		h.Write([]byte("ca " + hex.EncodeToString(sum[:]) + "\n"))
+	}
+	if !decoded {
+		sum := sha256.Sum256(bytes.TrimSpace(c.CAPEM))
+		h.Write([]byte("ca-raw " + hex.EncodeToString(sum[:]) + "\n"))
+	}
+
+	fmt.Fprintf(h, "remote-cert-tls %s\n", c.RemoteCertTLS)
+	if c.VerifyX509 != nil {
+		fmt.Fprintf(h, "verify-x509-name %q %s\n", c.VerifyX509.Name, c.VerifyX509.Mode)
+	}
+	fmt.Fprintf(h, "tls-min %d\n", c.TLSMinVersion)
+	for _, opt := range c.LocalOptions {
+		fmt.Fprintf(h, "local %q\n", strings.Join(strings.Fields(opt), " "))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ParseConfig parses an .ovpn configuration string. External file references for
@@ -217,6 +306,9 @@ func ParseConfig(raw string) (*Config, error) {
 		TunMTU:      1500,
 		MSSFix:      1450,
 		Topology:    "subnet",
+		// The server certificate must always have the server EKU.
+		RemoteCertTLS: "server",
+		TLSMinVersion: tls.VersionTLS12,
 	}
 
 	scanner := bufio.NewScanner(strings.NewReader(raw))
@@ -298,8 +390,34 @@ func ParseConfig(raw string) (*Config, error) {
 		case "client", "tls-client", "nobind", "persist-key", "persist-tun",
 			"resolv-retry", "verb", "mute", "auth-nocache", "auth-retry",
 			"float", "sndbuf", "rcvbuf", "hand-window", "server-poll-timeout",
-			"inactive", "script-security", "ignore-unknown-option", "pull":
-			// Accepted / benign client directives.
+			"inactive", "script-security", "ignore-unknown-option", "pull",
+			"block-outside-dns":
+			// Accepted / benign client directives. block-outside-dns applies
+			// to Windows only; OpenVPN also ignores it on other systems.
+
+		case "route", "route-ipv6", "redirect-gateway", "ifconfig-ipv6", "route-gateway", "dhcp-option":
+			if len(args) < 2 {
+				return nil, fmt.Errorf("line %d: %s requires an argument", lineNum, dir)
+			}
+			for _, a := range args[1:] {
+				if strings.EqualFold(a, "net_gateway") {
+					return nil, fmt.Errorf("line %d: %s with net_gateway is not supported", lineNum, dir)
+				}
+			}
+			cfg.LocalOptions = append(cfg.LocalOptions, dir+" "+quoteDirectiveArgs(args[1:]))
+
+		case "tls-version-min":
+			if len(args) < 2 {
+				return nil, fmt.Errorf("line %d: tls-version-min requires a version", lineNum)
+			}
+			switch args[1] {
+			case "1.0", "1.1", "1.2":
+				// TLS 1.2 is already the minimum.
+			case "1.3":
+				cfg.TLSMinVersion = tls.VersionTLS13
+			default:
+				return nil, fmt.Errorf("line %d: unsupported tls-version-min %q", lineNum, args[1])
+			}
 
 		case "dev", "dev-type":
 			if len(args) < 2 {
@@ -379,7 +497,10 @@ func ParseConfig(raw string) (*Config, error) {
 			if len(args) < 2 {
 				return nil, fmt.Errorf("line %d: remote-cert-tls requires an argument", lineNum)
 			}
-			cfg.RemoteCertTLS = strings.ToLower(args[1])
+			if !strings.EqualFold(args[1], "server") {
+				return nil, fmt.Errorf("line %d: unsupported remote-cert-tls %q (only \"server\" is supported)", lineNum, args[1])
+			}
+			cfg.RemoteCertTLS = "server"
 
 		case "verify-x509-name":
 			if len(args) < 2 {
@@ -616,6 +737,19 @@ func InlineExternalFiles(raw string, baseDir string) (string, error) {
 		return "", err
 	}
 	return out.String(), nil
+}
+
+// quoteDirectiveArgs joins args into one option string that splitDirectiveLine
+// can parse again.
+func quoteDirectiveArgs(args []string) string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a == "" || strings.ContainsAny(a, " \t\"'\\#;,") {
+			a = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(a) + `"`
+		}
+		out[i] = a
+	}
+	return strings.Join(out, " ")
 }
 
 func parseProto(s string) (Proto, error) {

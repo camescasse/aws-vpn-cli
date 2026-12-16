@@ -34,6 +34,8 @@ func writeTestProfile(t *testing.T, dir, name string, extraLines ...string) stri
 		"proto udp",
 		"remote cvpn-endpoint-1234.prod.clientvpn.us-east-1.amazonaws.com 443",
 		"remote-random-hostname",
+		"remote-cert-tls server",
+		"verify-x509-name cvpn-endpoint-1234.prod.clientvpn.us-east-1.amazonaws.com name",
 		"cipher AES-256-GCM",
 		"ca ca.pem",
 	}

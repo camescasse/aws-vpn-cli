@@ -71,6 +71,9 @@ type Status struct {
 	ChallengePrompt string     `json:"challenge_prompt,omitempty"`
 	ChallengeEcho   bool       `json:"challenge_echo,omitempty"`
 	LastError       string     `json:"last_error,omitempty"`
+	// KillSwitchActive is true while the tunnel is down and the kill switch
+	// blocks the VPN routes.
+	KillSwitchActive bool `json:"kill_switch_active,omitempty"`
 }
 
 // ConnectAuth supplies optional initial credentials on POST /v1/connect.
@@ -87,6 +90,9 @@ type ConnectOptions struct {
 	Replace    bool     `json:"replace,omitempty"`
 	DNSDomains []string `json:"dns_domains,omitempty"`
 	NoDNS      bool     `json:"no_dns,omitempty"`
+	// NoKillSwitch releases the VPN routes when the tunnel stops unexpectedly.
+	// The default keeps them blocked until the next connection or disconnect.
+	NoKillSwitch bool `json:"no_kill_switch,omitempty"`
 }
 
 // ConnectRequest is the JSON body for POST /v1/connect.
@@ -117,6 +123,7 @@ type AuthRequest struct {
 const (
 	ErrCodeBadRequest       = "bad_request"
 	ErrCodeForbidden        = "forbidden"
+	ErrCodeUntrustedProfile = "untrusted_profile"
 	ErrCodeNotFound         = "not_found"
 	ErrCodeAlreadyConnected = "already_connected"
 	ErrCodeConflict         = "conflict"

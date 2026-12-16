@@ -75,6 +75,8 @@ func FormatError(err error) string {
 			return fmt.Sprintf("%s\n\nhint: run `aws-vpn-cli down` first, or pass `--replace` to switch profiles", httpErr.Message)
 		case ipc.ErrCodeForbidden:
 			return fmt.Sprintf("permission denied: %s", httpErr.Message)
+		case ipc.ErrCodeUntrustedProfile:
+			return fmt.Sprintf("%s\n\nhint: the daemon only connects to profiles that an administrator approved; review the profile, then run `sudo aws-vpn-cli trust add <profile>`", httpErr.Message)
 		default:
 			if httpErr.Message != "" {
 				return httpErr.Message
@@ -155,6 +157,8 @@ func RunWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 		err = env.runProfiles(rest)
 	case "config":
 		err = env.runConfig(rest)
+	case "trust":
+		err = env.runTrust(rest)
 	case "daemon":
 		err = env.runDaemon(rest)
 	case "service":
@@ -193,6 +197,7 @@ Commands:
   watch                Stream live VPN status events (supports --waybar and --json)
   profiles             List available .ovpn profiles in ~/.vpn
   config               Show or update per-profile defaults (e.g. split-DNS domains)
+  trust                Approve the profiles that users without root can connect to (needs sudo)
   daemon               Run the privileged VPN daemon (typically managed by systemd/launchd)
   service              Install, uninstall, or check the system daemon service
   update               Check for and apply verified GitHub release updates

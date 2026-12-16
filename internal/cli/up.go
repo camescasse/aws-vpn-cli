@@ -19,11 +19,12 @@ import (
 )
 
 func (e *cliEnv) runUp(args []string) error {
-	fs := e.newFlagSet("up", "Usage: aws-vpn-cli up <profile-or-path> [--detach] [--replace] [--no-browser] [--no-dns] [--saml-port 35001] [--dns-domain <d> ...] [--timeout 120s] [--socket <path>]")
+	fs := e.newFlagSet("up", "Usage: aws-vpn-cli up <profile-or-path> [--detach] [--replace] [--no-browser] [--no-dns] [--no-kill-switch] [--saml-port 35001] [--dns-domain <d> ...] [--timeout 120s] [--socket <path>]")
 	detach := fs.Bool("detach", false, "start connection in daemon and exit immediately without waiting")
 	replace := fs.Bool("replace", false, "replace an existing active VPN session")
 	noBrowser := fs.Bool("no-browser", false, "do not automatically launch a browser for SAML authentication")
 	noDNS := fs.Bool("no-dns", false, "skip applying VPN-pushed DNS servers")
+	noKillSwitch := fs.Bool("no-kill-switch", false, "do not keep VPN routes blocked when the tunnel stops unexpectedly")
 	samlPort := fs.Uint("saml-port", 35001, "local loopback port for AWS SAML ACS callback")
 	timeout := fs.Duration("timeout", 120*time.Second, "connection and authentication timeout")
 	socketPath := fs.String("socket", "", "daemon Unix socket path")
@@ -52,6 +53,7 @@ func (e *cliEnv) runUp(args []string) error {
 	effSAMLPort := *samlPort
 	effTimeout := *timeout
 	effNoDNS := *noDNS
+	effNoKillSwitch := *noKillSwitch
 	effDNSDomains := normalizeProfileDomains([]string(dnsDomains))
 
 	if userCfg, cfgErr := LoadUserConfig(""); cfgErr == nil {
@@ -61,6 +63,9 @@ func (e *cliEnv) runUp(args []string) error {
 			}
 			if !visited["no-dns"] {
 				effNoDNS = pc.NoDNS
+			}
+			if !visited["no-kill-switch"] {
+				effNoKillSwitch = pc.NoKillSwitch
 			}
 			if !visited["saml-port"] && pc.SAMLPort > 0 {
 				effSAMLPort = uint(pc.SAMLPort)
@@ -93,6 +98,8 @@ func (e *cliEnv) runUp(args []string) error {
 			Replace:    *replace,
 			DNSDomains: effDNSDomains,
 			NoDNS:      effNoDNS,
+
+			NoKillSwitch: effNoKillSwitch,
 		},
 	}
 
