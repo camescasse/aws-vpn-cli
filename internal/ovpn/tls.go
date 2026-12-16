@@ -23,14 +23,31 @@ func BuildTLSConfig(cfg *Config, keyPassphrase string) (*tls.Config, error) {
 		return nil, errors.New("failed to parse CA certificates from <ca>")
 	}
 
+	minVersion := cfg.TLSMinVersion
+	if minVersion < tls.VersionTLS12 {
+		minVersion = tls.VersionTLS12
+	}
+
 	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		// OpenVPN verifies the server certificate against the configured CA and optional
+		MinVersion: minVersion,
+		// OpenVPN verifies the server certificate against the configured CA and
 		// verify-x509-name / remote-cert-tls rather than the AWS endpoint DNS name.
-		// Full chain, expiration, EKU, and X.509 name checks are performed in VerifyPeerCertificate.
+		// VerifyPeerCertificate does the full chain, expiration, EKU and X.509 name checks.
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			return verifyServerCertificates(rawCerts, roots, cfg.RemoteCertTLS, cfg.VerifyX509)
+			return verifyServerCertificates(rawCerts, roots, cfg.VerifyX509)
+		},
+		// VerifyPeerCertificate does not run on resumed sessions. VerifyConnection
+		// does, thus the same checks also apply there.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if !cs.DidResume {
+				return nil
+			}
+			rawCerts := make([][]byte, len(cs.PeerCertificates))
+			for i, c := range cs.PeerCertificates {
+				rawCerts[i] = c.Raw
+			}
+			return verifyServerCertificates(rawCerts, roots, cfg.VerifyX509)
 		},
 	}
 
@@ -81,7 +98,10 @@ func loadClientKeyPair(certPEM, keyPEM []byte, passphrase string) (tls.Certifica
 	return cert, nil
 }
 
-func verifyServerCertificates(rawCerts [][]byte, roots *x509.CertPool, remoteCertTLS string, verifyName *VerifyX509Name) error {
+// verifyServerCertificates always applies remote-cert-tls server: the leaf
+// must have the server EKU. A client certificate from the same CA thus cannot
+// act as the server.
+func verifyServerCertificates(rawCerts [][]byte, roots *x509.CertPool, verifyName *VerifyX509Name) error {
 	if len(rawCerts) == 0 {
 		return errors.New("server presented no TLS certificates")
 	}
@@ -100,10 +120,7 @@ func verifyServerCertificates(rawCerts [][]byte, roots *x509.CertPool, remoteCer
 		intermediates.AddCert(ic)
 	}
 
-	keyUsages := []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
-	if remoteCertTLS == "server" {
-		keyUsages = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-	}
+	keyUsages := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 
 	leaf := certs[0]
 	if _, err := leaf.Verify(x509.VerifyOptions{
@@ -114,13 +131,24 @@ func verifyServerCertificates(rawCerts [][]byte, roots *x509.CertPool, remoteCer
 		return fmt.Errorf("verify server certificate chain: %w", err)
 	}
 
-	if remoteCertTLS == "server" {
-		// Also verify KeyUsage if present (matches OpenVPN remote-cert-tls server).
-		if leaf.KeyUsage != 0 {
-			allowed := x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement
-			if leaf.KeyUsage&allowed == 0 {
-				return errors.New("server certificate missing required key usage for remote-cert-tls server")
-			}
+	// x509 accepts a leaf without an EKU extension for each usage. OpenVPN
+	// remote-cert-tls server requires the explicit server EKU.
+	hasServerEKU := false
+	for _, eku := range leaf.ExtKeyUsage {
+		if eku == x509.ExtKeyUsageServerAuth || eku == x509.ExtKeyUsageAny {
+			hasServerEKU = true
+			break
+		}
+	}
+	if !hasServerEKU {
+		return errors.New("verify server certificate chain: certificate has no TLS Web Server Authentication EKU (remote-cert-tls server)")
+	}
+
+	// Also verify KeyUsage if present (matches OpenVPN remote-cert-tls server).
+	if leaf.KeyUsage != 0 {
+		allowed := x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageKeyAgreement
+		if leaf.KeyUsage&allowed == 0 {
+			return errors.New("server certificate missing required key usage for remote-cert-tls server")
 		}
 	}
 

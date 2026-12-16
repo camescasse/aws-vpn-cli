@@ -12,10 +12,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type linuxRouteBackend struct{}
+// linuxRouteBackend puts the tunnel routes into the guard table. The guard
+// rule gives that table priority over the main table.
+type linuxRouteBackend struct {
+	table  int
+	metric int
+}
 
 func newOSRouteBackend() RouteBackend {
-	return &linuxRouteBackend{}
+	return &linuxRouteBackend{table: GuardTable, metric: guardTunMetric}
 }
 
 func (b *linuxRouteBackend) LookupDefaultGateway(dst netip.Addr) (GatewayInfo, error) {
@@ -117,6 +122,8 @@ func (b *linuxRouteBackend) AddInterfaceRoute(iface string, prefix netip.Prefix)
 		LinkIndex: link.Attrs().Index,
 		Dst:       prefixToIPNet(prefix),
 		Scope:     interfaceRouteScope(prefix),
+		Table:     b.table,
+		Priority:  b.metric,
 	}
 	if err := netlink.RouteReplace(r); err != nil {
 		return fmt.Errorf("netcfg: netlink RouteReplace(%s dev %s): %w", prefix, iface, err)
@@ -137,6 +144,8 @@ func (b *linuxRouteBackend) DeleteInterfaceRoute(iface string, prefix netip.Pref
 		LinkIndex: link.Attrs().Index,
 		Dst:       prefixToIPNet(prefix),
 		Scope:     interfaceRouteScope(prefix),
+		Table:     b.table,
+		Priority:  b.metric,
 	}
 	err = netlink.RouteDel(r)
 	if err != nil && !isRouteNotFound(err) {

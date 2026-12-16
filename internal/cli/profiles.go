@@ -118,6 +118,9 @@ func loadProfileConfigFull(arg string) (profileName string, inlinedConfig string
 	if err != nil {
 		return "", "", nil, "", fmt.Errorf("invalid profile %s: %w", absPath, err)
 	}
+	if err := cfg.CheckServerIdentity(); err != nil {
+		return "", "", nil, "", fmt.Errorf("invalid profile %s: %w", absPath, err)
+	}
 
 	return profileName, inlined, cfg, absPath, nil
 }

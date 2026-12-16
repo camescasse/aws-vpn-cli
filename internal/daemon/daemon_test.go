@@ -146,6 +146,7 @@ dev tun
 proto udp
 remote %s 443
 remote-cert-tls server
+verify-x509-name cvpn-endpoint-test.prod.clientvpn.us-east-1.amazonaws.com name
 cipher AES-256-GCM
 auth-federate
 <ca>
@@ -159,6 +160,7 @@ dev tun
 proto udp
 remote %s 443
 remote-cert-tls server
+verify-x509-name cvpn-endpoint-test.prod.clientvpn.us-east-1.amazonaws.com name
 cipher AES-256-GCM
 <ca>
 %s</ca>
@@ -175,6 +177,7 @@ dev tun
 proto udp
 remote %s 443
 remote-cert-tls server
+verify-x509-name cvpn-endpoint-test.prod.clientvpn.us-east-1.amazonaws.com name
 cipher AES-256-GCM
 auth-user-pass
 <ca>
@@ -1028,7 +1031,7 @@ type testEnv struct {
 	tunDevs []*tun.PipeDevice
 }
 
-func startTestDaemon(t *testing.T, server *mockOVPNServer, preSeedState func(statePath string)) *testEnv {
+func startTestDaemon(t *testing.T, server *mockOVPNServer, preSeedState func(statePath string), tweaks ...func(*Options)) *testEnv {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -1062,13 +1065,15 @@ func startTestDaemon(t *testing.T, server *mockOVPNServer, preSeedState func(sta
 		dialer = server.Dialer()
 	}
 
-	d, err := New(Options{
-		SocketPath: sockPath,
-		StatePath:  statePath,
-		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		NetCfg:     mgr,
-		NetMon:     fm,
-		Dialer:     dialer,
+	daemonOpts := Options{
+		// The approved-profile check has its own tests.
+		AllowUntrustedProfiles: true,
+		SocketPath:             sockPath,
+		StatePath:              statePath,
+		Logger:                 slog.New(slog.NewTextHandler(io.Discard, nil)),
+		NetCfg:                 mgr,
+		NetMon:                 fm,
+		Dialer:                 dialer,
 		OpenTUN: func(_ string, mtu int) (tun.Device, error) {
 			env.tunMu.Lock()
 			defer env.tunMu.Unlock()
@@ -1077,7 +1082,11 @@ func startTestDaemon(t *testing.T, server *mockOVPNServer, preSeedState func(sta
 			env.tunDevs = append(env.tunDevs, dev)
 			return dev, nil
 		},
-	})
+	}
+	for _, tweak := range tweaks {
+		tweak(&daemonOpts)
+	}
+	d, err := New(daemonOpts)
 	if err != nil {
 		t.Fatalf("daemon.New: %v", err)
 	}

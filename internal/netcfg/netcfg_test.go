@@ -384,6 +384,10 @@ func TestManagerApplyAndRevert(t *testing.T) {
 		netip.MustParsePrefix("0.0.0.0/1"),
 		netip.MustParsePrefix("128.0.0.0/1"),
 		netip.MustParsePrefix("10.50.0.0/16"),
+		// A full IPv4 tunnel also blocks IPv6 that would bypass the VPN.
+		netip.MustParsePrefix("2000::/3"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("64:ff9b::/96"),
 	}
 	if !reflect.DeepEqual(routes.addedIfaces, wantIfaces) {
 		t.Fatalf("addedIfaces = %v, want %v", routes.addedIfaces, wantIfaces)
@@ -407,6 +411,9 @@ func TestManagerApplyAndRevert(t *testing.T) {
 	}
 	// Interface routes deleted in reverse order
 	wantDeletedIfaces := []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("2000::/3"),
 		netip.MustParsePrefix("10.50.0.0/16"),
 		netip.MustParsePrefix("128.0.0.0/1"),
 		netip.MustParsePrefix("0.0.0.0/1"),
@@ -577,8 +584,8 @@ func TestManagerApplyRollbackOnFailure(t *testing.T) {
 		if dns.revertCalls != 1 {
 			t.Fatalf("expected best-effort DNS Revert on DNS Apply failure, got %d", dns.revertCalls)
 		}
-		if len(routes.deletedIfaces) != 2 {
-			t.Fatalf("expected both split-default routes rolled back, got %v", routes.deletedIfaces)
+		if len(routes.deletedIfaces) != 5 {
+			t.Fatalf("expected both split-default routes and three IPv6 block routes rolled back, got %v", routes.deletedIfaces)
 		}
 		if len(routes.deletedHosts) != 1 {
 			t.Fatalf("expected pinned route rolled back, got %v", routes.deletedHosts)

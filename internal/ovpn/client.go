@@ -45,18 +45,22 @@ type AuthHandler interface {
 
 // ClientOptions configures a Client instance.
 type ClientOptions struct {
-	Config        *Config
-	Credentials   Credentials
-	AuthHandler   AuthHandler
-	SAMLPort      uint16
-	Version       string
-	Resolver      Resolver
-	Dialer        func(ctx context.Context, ep ResolvedEndpoint) (PacketTransport, error)
-	HandshakeWait time.Duration
-	OnStateChange func(stage string)
-	OnBanner      func(msg string)
-	OnRenegotiate func(keyID uint8)
-	OnDebug       func(msg string)
+	Config      *Config
+	Credentials Credentials
+	AuthHandler AuthHandler
+	SAMLPort    uint16
+	Version     string
+	Resolver    Resolver
+	Dialer      func(ctx context.Context, ep ResolvedEndpoint) (PacketTransport, error)
+	// PinnedEndpoint, when set, is used if DNS resolution of the profile
+	// remotes fails. The daemon uses it to reconnect while the kill switch
+	// blocks DNS.
+	PinnedEndpoint *ResolvedEndpoint
+	HandshakeWait  time.Duration
+	OnStateChange  func(stage string)
+	OnBanner       func(msg string)
+	OnRenegotiate  func(keyID uint8)
+	OnDebug        func(msg string)
 }
 
 // Stats holds live tunnel byte and packet counters.
@@ -76,6 +80,7 @@ type Client struct {
 	version         string
 	resolver        Resolver
 	dialer          func(ctx context.Context, ep ResolvedEndpoint) (PacketTransport, error)
+	pinnedEndpoint  *ResolvedEndpoint
 	handshakeWait   time.Duration
 	onStateChange   func(stage string)
 	onBanner        func(msg string)
@@ -141,20 +146,21 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	}
 
 	return &Client{
-		cfg:           opts.Config,
-		creds:         opts.Credentials,
-		authHandler:   opts.AuthHandler,
-		samlPort:      samlPort,
-		version:       opts.Version,
-		resolver:      opts.Resolver,
-		dialer:        dialer,
-		handshakeWait: hsWait,
-		onStateChange: opts.OnStateChange,
-		onBanner:      opts.OnBanner,
-		onRenegotiate: opts.OnRenegotiate,
-		onDebug:       opts.OnDebug,
-		doneCh:        make(chan struct{}),
-		inboundPkts:   make(chan []byte, 256),
+		cfg:            opts.Config,
+		creds:          opts.Credentials,
+		authHandler:    opts.AuthHandler,
+		samlPort:       samlPort,
+		version:        opts.Version,
+		resolver:       opts.Resolver,
+		dialer:         dialer,
+		handshakeWait:  hsWait,
+		pinnedEndpoint: opts.PinnedEndpoint,
+		onStateChange:  opts.OnStateChange,
+		onBanner:       opts.OnBanner,
+		onRenegotiate:  opts.OnRenegotiate,
+		onDebug:        opts.OnDebug,
+		doneCh:         make(chan struct{}),
+		inboundPkts:    make(chan []byte, 256),
 	}, nil
 }
 
@@ -180,7 +186,10 @@ func (c *Client) Connect(ctx context.Context) (*PushConfig, error) {
 		}
 	}
 	if resolveErr != nil {
-		return nil, resolveErr
+		if c.pinnedEndpoint == nil || !c.pinnedEndpoint.AddrPort.IsValid() || ctx.Err() != nil {
+			return nil, resolveErr
+		}
+		ep = *c.pinnedEndpoint
 	}
 	c.mu.Lock()
 	c.endpoint = ep
@@ -672,12 +681,12 @@ func (c *Client) runHandshakeAttempt(ctx context.Context, ep ResolvedEndpoint, u
 	if cipherName == "" {
 		cipherName = c.cfg.AllowedCiphers()[0]
 	}
-	if !IsSupportedCipher(cipherName) {
+	if !cipherAllowed(c.cfg, cipherName) {
 		sessionCancel()
 		rc.CloseWithError(errors.New("unsupported cipher"))
 		_ = tr.Close()
 		<-transportLoopDone
-		return nil, fmt.Errorf("server pushed unsupported cipher %q", cipherName)
+		return nil, fmt.Errorf("server pushed cipher %q that the profile does not permit", cipherName)
 	}
 
 	var km KeyMaterial
@@ -706,9 +715,10 @@ func (c *Client) runHandshakeAttempt(ctx context.Context, ep ResolvedEndpoint, u
 	if c.onDebug != nil {
 		var nonRouteOpts []string
 		for _, o := range pushCfg.RawOptions {
-			if !strings.HasPrefix(o, "route ") && !strings.HasPrefix(o, "route-ipv6 ") {
-				nonRouteOpts = append(nonRouteOpts, o)
+			if strings.HasPrefix(o, "route ") || strings.HasPrefix(o, "route-ipv6 ") {
+				continue
 			}
+			nonRouteOpts = append(nonRouteOpts, redactPushOption(o))
 		}
 		c.onDebug(fmt.Sprintf("tunnel established: tls=0x%04x cipher=%s key_derivation=%q use_peer_id=%v peer_id=%d server_opts=%q push_non_routes=%v",
 			tlsConn.ConnectionState().Version, cipherName, pushCfg.KeyDerivation, pushCfg.HasPeerID, pushCfg.PeerID, serverKS.Options, nonRouteOpts))
@@ -794,6 +804,9 @@ func (c *Client) readPushOrAuth(ctx context.Context, r *bufio.Reader) (*PushConf
 				return nil, err
 			}
 			if done {
+				// Profile options go first. A pushed option with one value
+				// (for example ifconfig-ipv6) thus replaces the local one.
+				acc.options = append(append([]string(nil), c.cfg.LocalOptions...), acc.options...)
 				return acc.Build(c.cfg.Topology)
 			}
 
@@ -839,8 +852,6 @@ func (c *Client) readTransportLoop(ctx context.Context, tr PacketTransport) {
 			continue
 		}
 
-		c.lastRecvNs.Store(time.Now().UnixNano())
-
 		switch opcode {
 		case OpcodeDataV2, OpcodeDataV1:
 			c.handleDataPacket(keyID, raw)
@@ -875,6 +886,10 @@ func (c *Client) handleDataPacket(keyID uint8, raw []byte) {
 		}
 		return
 	}
+	// Only an authenticated packet proves that the server is alive. A forged
+	// packet must not reset the ping-restart timer.
+	c.lastRecvNs.Store(time.Now().UnixNano())
+
 	if IsKeepalivePing(plain) {
 		if c.onDebug != nil && c.debugRxCount.Add(1) <= 5 {
 			c.onDebug(fmt.Sprintf("rx keepalive ping: key_id=%d", keyID))
@@ -1228,6 +1243,32 @@ func (c *Client) buildPeerInfo() string {
 		return c.peerInfoFn(c.cfg, c.version)
 	}
 	return BuildPeerInfo(c.cfg, c.version)
+}
+
+// cipherAllowed reports whether name is a supported cipher that the profile permits.
+func cipherAllowed(cfg *Config, name string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if !IsSupportedCipher(upper) {
+		return false
+	}
+	for _, allowed := range cfg.AllowedCiphers() {
+		if allowed == upper {
+			return true
+		}
+	}
+	return false
+}
+
+// redactPushOption removes secret values from a pushed option before it is logged.
+func redactPushOption(opt string) string {
+	fields := strings.Fields(opt)
+	if len(fields) >= 2 {
+		switch strings.ToLower(fields[0]) {
+		case "auth-token", "auth-token-user":
+			return fields[0] + " [redacted]"
+		}
+	}
+	return opt
 }
 
 func readControlMessage(r *bufio.Reader) (string, error) {

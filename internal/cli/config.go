@@ -16,8 +16,10 @@ import (
 type ProfileConfig struct {
 	DNSDomains []string `json:"dns_domains,omitempty"`
 	NoDNS      bool     `json:"no_dns,omitempty"`
-	SAMLPort   uint16   `json:"saml_port,omitempty"`
-	TimeoutSec int      `json:"timeout_sec,omitempty"`
+	// NoKillSwitch releases the VPN routes when the tunnel stops unexpectedly.
+	NoKillSwitch bool   `json:"no_kill_switch,omitempty"`
+	SAMLPort     uint16 `json:"saml_port,omitempty"`
+	TimeoutSec   int    `json:"timeout_sec,omitempty"`
 }
 
 // UserConfig is the user-level JSON configuration persisted at
@@ -159,7 +161,7 @@ func (e *cliEnv) runConfig(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(e.stdout, `Usage:
   aws-vpn-cli config show [profile] [--json]
-  aws-vpn-cli config set <profile> [--dns-domain <d> ...] [--clear-dns-domains] [--no-dns[=true|false]] [--saml-port <port>] [--timeout <dur>]
+  aws-vpn-cli config set <profile> [--dns-domain <d> ...] [--clear-dns-domains] [--no-dns[=true|false]] [--no-kill-switch[=true|false]] [--saml-port <port>] [--timeout <dur>]
   aws-vpn-cli config unset <profile>
 `)
 		return nil
@@ -246,6 +248,9 @@ func printProfileConfig(w interface{ Write([]byte) (int, error) }, name string, 
 	if p.NoDNS {
 		fmt.Fprintf(w, "  no_dns:      true\n")
 	}
+	if p.NoKillSwitch {
+		fmt.Fprintf(w, "  kill_switch: off\n")
+	}
 	if p.SAMLPort > 0 {
 		fmt.Fprintf(w, "  saml_port:   %d\n", p.SAMLPort)
 	}
@@ -260,6 +265,7 @@ func (e *cliEnv) runConfigSet(args []string) error {
 	fs.Var(&dnsDomains, "dns-domain", "split-DNS domain routed to VPN DNS (repeatable or comma-separated)")
 	clearDNS := fs.Bool("clear-dns-domains", false, "clear saved split-DNS domains for this profile")
 	noDNS := fs.Bool("no-dns", false, "skip applying VPN-pushed DNS servers for this profile")
+	noKillSwitch := fs.Bool("no-kill-switch", false, "do not keep VPN routes blocked when the tunnel of this profile stops unexpectedly")
 	samlPort := fs.Uint("saml-port", 0, "default local loopback port for AWS SAML ACS callback")
 	timeout := fs.Duration("timeout", 0, "default connection/auth timeout (e.g. 120s)")
 
@@ -275,7 +281,7 @@ func (e *cliEnv) runConfigSet(args []string) error {
 		visited[f.Name] = true
 	})
 	if len(visited) == 0 {
-		return usageErrorf("specify at least one setting to update (--dns-domain, --clear-dns-domains, --no-dns, --saml-port, --timeout)")
+		return usageErrorf("specify at least one setting to update (--dns-domain, --clear-dns-domains, --no-dns, --no-kill-switch, --saml-port, --timeout)")
 	}
 
 	cfgPath, err := DefaultUserConfigPath()
@@ -298,6 +304,9 @@ func (e *cliEnv) runConfigSet(args []string) error {
 	}
 	if visited["no-dns"] {
 		p.NoDNS = *noDNS
+	}
+	if visited["no-kill-switch"] {
+		p.NoKillSwitch = *noKillSwitch
 	}
 	if visited["saml-port"] {
 		if *samlPort > 65535 {

@@ -2,10 +2,13 @@ package updater
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +36,11 @@ const (
 	DefaultBinaryName = "aws-vpn-cli"
 	// ChecksumsFilename is the release asset containing SHA-256 digests.
 	ChecksumsFilename = "checksums.txt"
+	// SignatureFilename is the release asset with the base64 Ed25519 signature
+	// of checksums.txt.
+	SignatureFilename = "checksums.txt.sig"
+	// MaxSignatureBytes caps the downloaded signature size.
+	MaxSignatureBytes int64 = 4096
 
 	// MaxArchiveBytes caps the downloaded .tar.gz archive size (64 MiB).
 	MaxArchiveBytes int64 = 64 << 20
@@ -48,7 +56,22 @@ const (
 	maxTarEntries = 4096
 )
 
+// releasePublicKeys holds the base64 Ed25519 public keys that can sign a
+// release. The private key is not in the repository: it is the
+// RELEASE_SIGNING_KEY secret of the release workflow. A second entry permits
+// key rotation. To make a key pair:
+//
+//	openssl genpkey -algorithm ed25519 -out release-signing-key.pem
+//	openssl pkey -in release-signing-key.pem -pubout -outform DER | tail -c 32 | base64
+var releasePublicKeys = []string{
+	"AH8OcAjiUDBchxu/87i1tBg7VQw39VJawvt7vjhVKK0=",
+}
+
 var (
+	// ErrSignatureMissing indicates the release has no checksums.txt.sig asset.
+	ErrSignatureMissing = errors.New("release is not signed")
+	// ErrSignatureInvalid indicates no trusted key signed checksums.txt.
+	ErrSignatureInvalid = errors.New("release signature is not valid")
 	// ErrInvalidVersion indicates a version string is not valid semver.
 	ErrInvalidVersion = errors.New("invalid semver version")
 	// ErrAssetNotFound indicates a required release asset is missing.
@@ -116,10 +139,52 @@ type Updater struct {
 	// UserAgent overrides the HTTP User-Agent header.
 	UserAgent string
 
+	// PublicKeys are the Ed25519 keys that can sign checksums.txt (defaults to
+	// the keys built into the binary).
+	PublicKeys []ed25519.PublicKey
+
 	// Optional safety limits (default to package-level Max* constants when <= 0).
 	MaxArchiveBytes      int64
 	MaxBinaryBytes       int64
 	MaxDecompressedBytes int64
+
+	// Test-only switches. Production code never sets them.
+	allowHTTP     bool // accept http:// URLs of a local test server
+	skipSignature bool // tests that do not examine the signature
+}
+
+func (u *Updater) publicKeys() []ed25519.PublicKey {
+	if len(u.PublicKeys) > 0 {
+		return u.PublicKeys
+	}
+	keys := make([]ed25519.PublicKey, 0, len(releasePublicKeys))
+	for _, b64 := range releasePublicKeys {
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			continue
+		}
+		keys = append(keys, ed25519.PublicKey(raw))
+	}
+	return keys
+}
+
+// verifySignature checks the base64 Ed25519 signature of data against the
+// trusted release keys.
+func (u *Updater) verifySignature(data, sigB64 []byte) error {
+	sig, err := base64.StdEncoding.DecodeString(string(bytes.TrimSpace(sigB64)))
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return fmt.Errorf("%w: malformed %s", ErrSignatureInvalid, SignatureFilename)
+	}
+	keys := u.publicKeys()
+	if len(keys) == 0 {
+		return fmt.Errorf("%w: this build has no release signing key", ErrSignatureInvalid)
+	}
+	for _, key := range keys {
+		if ed25519.Verify(key, data, sig) {
+			return nil
+		}
+	}
+	return ErrSignatureInvalid
 }
 
 // New constructs an Updater configured with sensible production defaults.
@@ -434,7 +499,7 @@ func validDotIdentifiers(s string) bool {
 // whether a newer version than CurrentVersion is available.
 func (u *Updater) Check(ctx context.Context) (*ReleaseInfo, bool, error) {
 	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", u.apiBaseURL(), u.repo())
-	if err := validateHTTPURL(endpoint); err != nil {
+	if err := u.validateURL(endpoint); err != nil {
 		return nil, false, err
 	}
 
@@ -481,9 +546,10 @@ func (u *Updater) Check(ctx context.Context) (*ReleaseInfo, bool, error) {
 	return &release, updateAvailable, nil
 }
 
-// Apply downloads the platform archive and checksums.txt for release, strictly
-// verifies the SHA-256 digest before extracting, extracts the binary safely, and
-// atomically replaces targetBinaryPath with mode 0755.
+// Apply downloads the platform archive, checksums.txt and its signature for
+// release. It verifies the Ed25519 signature of checksums.txt and then the
+// SHA-256 digest of the archive before it opens the archive. It extracts the
+// binary safely and atomically replaces targetBinaryPath with mode 0755.
 func (u *Updater) Apply(ctx context.Context, release *ReleaseInfo, targetBinaryPath string) error {
 	if release == nil {
 		return errors.New("release must not be nil")
@@ -515,6 +581,22 @@ func (u *Updater) Apply(ctx context.Context, release *ReleaseInfo, targetBinaryP
 	if err != nil {
 		return fmt.Errorf("download %s: %w", ChecksumsFilename, err)
 	}
+	// 1b. checksums.txt comes from the same release as the archive. Only the
+	// signature proves that the project made it.
+	if !u.skipSignature {
+		sigAsset, ok := findAsset(release.Assets, SignatureFilename)
+		if !ok {
+			return fmt.Errorf("%w: %s not found; update with your package manager", ErrSignatureMissing, SignatureFilename)
+		}
+		sigBytes, err := u.downloadBytes(ctx, sigAsset.BrowserDownloadURL, MaxSignatureBytes)
+		if err != nil {
+			return fmt.Errorf("download %s: %w", SignatureFilename, err)
+		}
+		if err := u.verifySignature(checksumsBytes, sigBytes); err != nil {
+			return err
+		}
+	}
+
 	expectedDigest, err := parseChecksumForFile(checksumsBytes, archiveName)
 	if err != nil {
 		return err
@@ -662,7 +744,7 @@ func (u *Updater) extractAndReplace(archiveReader io.Reader, targetBinaryPath st
 }
 
 func (u *Updater) downloadBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
-	if err := validateHTTPURL(rawURL); err != nil {
+	if err := u.validateURL(rawURL); err != nil {
 		return nil, err
 	}
 
@@ -689,7 +771,7 @@ func (u *Updater) downloadBytes(ctx context.Context, rawURL string, maxBytes int
 }
 
 func (u *Updater) downloadToWriterSHA256(ctx context.Context, rawURL string, dst io.Writer, maxBytes int64) ([]byte, error) {
-	if err := validateHTTPURL(rawURL); err != nil {
+	if err := u.validateURL(rawURL); err != nil {
 		return nil, err
 	}
 
@@ -791,13 +873,14 @@ func validateTarPath(name string) (string, error) {
 	return clean, nil
 }
 
-func validateHTTPURL(rawURL string) error {
-	u, err := url.Parse(rawURL)
+// validateURL accepts HTTPS URLs only.
+func (u *Updater) validateURL(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("invalid URL %q: %w", rawURL, err)
 	}
-	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("unsupported URL %q", rawURL)
+	if parsed.Host == "" || (parsed.Scheme != "https" && !(u.allowHTTP && parsed.Scheme == "http")) {
+		return fmt.Errorf("unsupported URL %q (HTTPS is required)", rawURL)
 	}
 	return nil
 }

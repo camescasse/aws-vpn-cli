@@ -13,6 +13,7 @@ import (
 	"github.com/camescasse/aws-vpn-cli/internal/netcfg"
 	"github.com/camescasse/aws-vpn-cli/internal/netmon"
 	"github.com/camescasse/aws-vpn-cli/internal/ovpn"
+	"github.com/camescasse/aws-vpn-cli/internal/trust"
 	"github.com/camescasse/aws-vpn-cli/internal/tun"
 )
 
@@ -27,6 +28,15 @@ type Options struct {
 	ReadOnlyOpen bool
 	StatePath    string
 	Logger       *slog.Logger
+
+	// TrustedProfilesPath is the approved-profile list (default trust.DefaultPath).
+	// A user that is not root can only connect to a profile on that list.
+	TrustedProfilesPath string
+	// AllowUntrustedProfiles turns the approved-profile check off. Each user
+	// with socket access can then connect the host to a server of their choice.
+	AllowUntrustedProfiles bool
+	// TrustCheck replaces the approved-profile list (for tests).
+	TrustCheck func(fingerprint string) (bool, error)
 
 	// Optional injectable hooks for unit/integration tests (default to real implementations when nil):
 	OpenTUN    func(name string, mtu int) (tun.Device, error)
@@ -72,7 +82,28 @@ func New(opts Options) (*Daemon, error) {
 		}
 	}
 
+	trusted := opts.TrustCheck
+	if trusted != nil {
+		// A test supplied the check.
+	} else if !opts.AllowUntrustedProfiles {
+		trustPath := opts.TrustedProfilesPath
+		if trustPath == "" {
+			trustPath = trust.DefaultPath
+		}
+		// Read the list for each request so that `trust add` applies at once.
+		trusted = func(fingerprint string) (bool, error) {
+			store, err := trust.LoadVerified(trustPath)
+			if err != nil {
+				return false, err
+			}
+			return store.Contains(fingerprint), nil
+		}
+	} else {
+		logger.Warn("approved-profile check is off; each user with socket access can connect this host to a VPN server of their choice")
+	}
+
 	ctrl := newController(controllerConfig{
+		trusted:    trusted,
 		openTUN:    opts.OpenTUN,
 		netCfg:     netCfg,
 		netMon:     netMon,

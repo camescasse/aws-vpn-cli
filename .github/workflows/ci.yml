@@ -25,6 +25,10 @@ jobs:
           openvpn --version
           go vet -tags=interop ./internal/ovpn
           go test -tags=interop -race -count=1 -v ./internal/ovpn
+      - name: Kill-switch tests against the real kernel (throwaway network namespace)
+        run: |
+          go test -c -o "${RUNNER_TEMP}/netcfg.test" ./internal/netcfg
+          sudo env AWS_VPN_CLI_NETNS_TEST=1 unshare -n "${RUNNER_TEMP}/netcfg.test" -test.run Kernel -test.v
       - name: Waybar panel unit tests (Python)
         run: python3 -m unittest discover -s linux/waybar/tests -v
       - name: Cross-compile builds (Linux amd64/arm64, macOS arm64/amd64)
