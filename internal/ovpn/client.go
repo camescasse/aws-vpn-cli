@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -61,6 +62,8 @@ type ClientOptions struct {
 	OnBanner       func(msg string)
 	OnRenegotiate  func(keyID uint8)
 	OnDebug        func(msg string)
+	// OnMTUError reports the first UDP size error for this client.
+	OnMTUError func()
 }
 
 // Stats holds live tunnel byte and packet counters.
@@ -86,6 +89,8 @@ type Client struct {
 	onBanner        func(msg string)
 	onRenegotiate   func(keyID uint8)
 	onDebug         func(msg string)
+	onMTUError      func()
+	mtuWarning      sync.Once
 	peerInfoFn      func(cfg *Config, version string) string // Optional internal override for tests.
 	debugRxCount    atomic.Uint32
 	debugRxErrCount atomic.Uint32
@@ -159,6 +164,7 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		onBanner:       opts.OnBanner,
 		onRenegotiate:  opts.OnRenegotiate,
 		onDebug:        opts.OnDebug,
+		onMTUError:     opts.OnMTUError,
 		doneCh:         make(chan struct{}),
 		inboundPkts:    make(chan []byte, 256),
 	}, nil
@@ -356,6 +362,7 @@ func (c *Client) SendIPPacket(pkt []byte) error {
 		c.onDebug(fmt.Sprintf("tx data packet: opcode=%d key_id=%d plain_len=%d wire_len=%d ip_ver=%d", op, kid, len(payload), len(sealed), payload[0]>>4))
 	}
 	if err := tr.WritePacket(sealed); err != nil {
+		c.reportMTUError(tr, err)
 		return err
 	}
 
@@ -384,6 +391,7 @@ func (c *Client) SendKeepalive() error {
 		return err
 	}
 	if err := tr.WritePacket(sealed); err != nil {
+		c.reportMTUError(tr, err)
 		return err
 	}
 	c.lastSendNs.Store(time.Now().UnixNano())
@@ -825,21 +833,37 @@ func (c *Client) readPushOrAuth(ctx context.Context, r *bufio.Reader) (*PushConf
 	}
 }
 
+// A UDP socket can report a size error from a previous send on the next read.
+// The error applies to one datagram. Only a valid packet resets the receive timer.
+func (c *Client) reportMTUError(tr PacketTransport, err error) bool {
+	if !tr.Proto().IsUDP() || !errors.Is(err, syscall.EMSGSIZE) {
+		return false
+	}
+	if c.onMTUError != nil {
+		c.mtuWarning.Do(c.onMTUError)
+	}
+	return true
+}
+
 func (c *Client) readTransportLoop(ctx context.Context, tr PacketTransport) {
 	buf := make([]byte, 64*1024)
 	for {
 		n, err := tr.ReadPacket(buf)
 		if err != nil {
-			if ctx.Err() == nil {
-				c.mu.Lock()
-				est := c.established
-				rc0 := c.controlChannels[0]
-				c.mu.Unlock()
-				if est {
-					c.shutdown(fmt.Errorf("transport read: %w", err))
-				} else if rc0 != nil {
-					rc0.CloseWithError(fmt.Errorf("transport read: %w", err))
-				}
+			if ctx.Err() != nil {
+				return
+			}
+			if c.reportMTUError(tr, err) {
+				continue
+			}
+			c.mu.Lock()
+			est := c.established
+			rc0 := c.controlChannels[0]
+			c.mu.Unlock()
+			if est {
+				c.shutdown(fmt.Errorf("transport read: %w", err))
+			} else if rc0 != nil {
+				rc0.CloseWithError(fmt.Errorf("transport read: %w", err))
 			}
 			return
 		}
