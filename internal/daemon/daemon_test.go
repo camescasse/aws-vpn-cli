@@ -1898,7 +1898,11 @@ func TestDaemonUnexpectedDropAndNetworkChangeRecovery(t *testing.T) {
 	t.Run("SAML disconnects cleanly on unexpected drop without looping", func(t *testing.T) {
 		pki := newTestPKI(t)
 		srv := newMockOVPNServer(pki, modeSAML)
-		env := startTestDaemon(t, srv, nil)
+		var logs bytes.Buffer
+		env := startTestDaemon(t, srv, nil, func(opts *Options) {
+			opts.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+		})
+		env.daemon.netCfg.SetGuard(&fakeGuard{})
 
 		events, cancel := startEventStream(t, env.client, ipc.WatchOptions{DisableStats: true})
 		defer cancel()
@@ -1930,6 +1934,14 @@ func TestDaemonUnexpectedDropAndNetworkChangeRecovery(t *testing.T) {
 		discSt := waitForStatus(t, events, 5*time.Second, func(st ipc.Status) bool {
 			return st.State == ipc.StateDisconnected
 		})
+		for _, field := range []string{"state=disconnected", "reason=server_restart", "kill_switch_active=true"} {
+			if !strings.Contains(logs.String(), field) {
+				t.Errorf("missing %q in log: %s", field, logs.String())
+			}
+		}
+		if strings.Contains(logs.String(), srv.expectedSAML) {
+			t.Error("log contains the SAML response")
+		}
 		if discSt.LastError == "" || !strings.Contains(discSt.LastError, "re-authenticate") {
 			t.Fatalf("expected descriptive SAML re-auth LastError, got %q", discSt.LastError)
 		}

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/camescasse/aws-vpn-cli/internal/ipc"
@@ -776,6 +777,10 @@ func (c *Controller) handleNetworkChange(ev netmon.Event) {
 	// reconnect cleanly (re-pinning the host route on the new gateway), while
 	// SAML profiles disconnect cleanly without stale routes/DNS.
 	if err := client.SendKeepalive(); err != nil {
+		if client.Endpoint().Proto.IsUDP() && errors.Is(err, syscall.EMSGSIZE) {
+			// The receive timer still detects a dead tunnel.
+			return
+		}
 		c.logger.Warn("network change disrupted active tunnel; triggering recovery",
 			"session_id", sess.id,
 			"reason", ev.Reason,
@@ -796,8 +801,39 @@ func (c *Controller) handleNetworkChange(ev netmon.Event) {
 	)
 }
 
+// Use fixed reasons because the server can include authentication data in errors.
+func sessionEndReason(stop stopReason, cause error) string {
+	switch stop {
+	case stopReasonUserDisconnect:
+		return "user_disconnect"
+	case stopReasonReplace:
+		return "replaced"
+	case stopReasonSleep:
+		return "sleep"
+	case stopReasonDaemonShutdown:
+		return "shutdown"
+	}
+	switch {
+	case errors.Is(cause, ovpn.ErrAuthFailed):
+		return "authentication_failed"
+	case errors.Is(cause, ovpn.ErrServerRestart):
+		return "server_restart"
+	case errors.Is(cause, ovpn.ErrServerHalt):
+		return "server_halt"
+	case errors.Is(cause, ovpn.ErrPingTimeout):
+		return "keepalive_timeout"
+	case errors.Is(cause, syscall.EMSGSIZE):
+		return "message_too_long"
+	case errors.Is(cause, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "unexpected_end"
+	}
+}
+
 func (c *Controller) runSession(sess *vpnSession) {
 	var finalErr string
+	var cause error
 	defer func() {
 		sess.cancel()
 		c.mu.Lock()
@@ -812,6 +848,14 @@ func (c *Controller) runSession(sess *vpnSession) {
 					finalErr += " (" + hint + ")"
 				}
 			}
+			stop := sess.getStopReason()
+			level := slog.LevelInfo
+			if stop == stopReasonNone {
+				level = slog.LevelWarn
+			}
+			c.logger.Log(context.Background(), level, "vpn session state changed",
+				"session_id", sess.id, "profile", sess.profile, "state", ipc.StateDisconnected,
+				"reason", sessionEndReason(stop, cause), "kill_switch_active", blocked)
 			c.hub.Publish(ipc.Status{
 				State:            ipc.StateDisconnected,
 				LastError:        finalErr,
@@ -865,6 +909,7 @@ func (c *Controller) runSession(sess *vpnSession) {
 				continue
 			}
 
+			cause = err
 			finalErr = err.Error()
 			return
 		}
@@ -912,6 +957,7 @@ func (c *Controller) runSession(sess *vpnSession) {
 			return
 		}
 
+		cause = dropErr
 		if sess.cfg.AuthFederate {
 			if dropErr != nil {
 				finalErr = fmt.Sprintf("VPN session ended (%v); reconnect to re-authenticate", dropErr)
@@ -1025,6 +1071,9 @@ func (c *Controller) establishTunnel(sess *vpnSession) (*tunnelAttempt, error) {
 					st.Banners = banners
 				})
 			}
+		},
+		OnMTUError: func() {
+			c.logger.Warn("UDP datagram exceeds path MTU", "session_id", sess.id, "error", "EMSGSIZE")
 		},
 		OnDebug: func(msg string) {
 			c.logger.Debug("ovpn wire", "session_id", sess.id, "detail", msg)
