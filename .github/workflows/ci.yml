@@ -50,8 +50,16 @@ jobs:
           CGO_ENABLED=1 go vet ./...
           CGO_ENABLED=1 go build ./cmd/aws-vpn-cli
           CGO_ENABLED=1 go test -race -count=1 ./...
-      - name: Build & Test macOS Menu Bar App (Swift)
+      - name: Test the macOS menu bar app
+        working-directory: macos/AWSVPNMenuBar
+        run: swift test
+      - name: Verify the AWS VPN app bundle
         working-directory: macos/AWSVPNMenuBar
         run: |
-          swift test
-          swift build
+          ./scripts/build-app.sh --no-launch
+          app=".build/AWS VPN.app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleName raw "$plist")" = "AWS VPN"
+          icon="$(plutil -extract CFBundleIconFile raw "$plist")"
+          iconutil -c iconset "$app/Contents/Resources/$icon" -o "$RUNNER_TEMP/AppIcon.iconset"
+          codesign --verify --deep --strict "$app"

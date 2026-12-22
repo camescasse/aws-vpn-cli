@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Builds the release binary and assembles AWSVPNMenuBar.app.
+# Create AWS VPN.app from the release binary.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-APP_NAME="AWSVPNMenuBar"
+APP_NAME="AWS VPN"
+EXECUTABLE="AWSVPNMenuBar"
 BUNDLE_ID="dev.awsvpncli.menubar"
 INSTALL_DIR="${INSTALL_DIR:-${HOME}/Applications}"
 
@@ -59,7 +60,7 @@ fi
 swift build "${SWIFT_BUILD_ARGS[@]}"
 
 BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
-BIN_PATH="${BIN_DIR}/${APP_NAME}"
+BIN_PATH="${BIN_DIR}/${EXECUTABLE}"
 if [[ ! -x "${BIN_PATH}" ]]; then
     echo "error: built binary not found at ${BIN_PATH}" >&2
     exit 1
@@ -78,8 +79,18 @@ STAGED_BUNDLE="${PKG_DIR}/.build/${APP_NAME}.app"
 echo "==> Assembling ${STAGED_BUNDLE} (version ${SHORT_VERSION}, build ${BUILD_NUMBER})..."
 rm -rf "${STAGED_BUNDLE}"
 mkdir -p "${STAGED_BUNDLE}/Contents/MacOS" "${STAGED_BUNDLE}/Contents/Resources"
-cp "${BIN_PATH}" "${STAGED_BUNDLE}/Contents/MacOS/${APP_NAME}"
-chmod 0755 "${STAGED_BUNDLE}/Contents/MacOS/${APP_NAME}"
+cp "${BIN_PATH}" "${STAGED_BUNDLE}/Contents/MacOS/${EXECUTABLE}"
+chmod 0755 "${STAGED_BUNDLE}/Contents/MacOS/${EXECUTABLE}"
+
+# Create standard and Retina icons before code signing.
+ICONSET="${PKG_DIR}/.build/AppIcon.iconset"
+mkdir -p "${ICONSET}"
+for size in 16 32 128 256 512; do
+    base="${ICONSET}/icon_${size}x${size}"
+    sips -Z "${size}" Resources/AppIcon.png --out "${base}.png" >/dev/null
+    sips -Z "$((size * 2))" Resources/AppIcon.png --out "${base}@2x.png" >/dev/null
+done
+iconutil -c icns "${ICONSET}" -o "${STAGED_BUNDLE}/Contents/Resources/AppIcon.icns"
 
 cat > "${STAGED_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -89,7 +100,9 @@ cat > "${STAGED_BUNDLE}/Contents/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>${APP_NAME}</string>
+    <string>${EXECUTABLE}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -97,7 +110,7 @@ cat > "${STAGED_BUNDLE}/Contents/Info.plist" <<EOF
     <key>CFBundleName</key>
     <string>${APP_NAME}</string>
     <key>CFBundleDisplayName</key>
-    <string>AWS VPN</string>
+    <string>${APP_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -135,20 +148,32 @@ fi
 APP_BUNDLE="${STAGED_BUNDLE}"
 WAS_RUNNING=0
 
+is_our_app() {
+    [[ "$(plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null)" == "${BUNDLE_ID}" ]]
+}
+
 if [[ "${INSTALL}" -eq 1 ]]; then
     APP_BUNDLE="${INSTALL_DIR}/${APP_NAME}.app"
+    LEGACY_BUNDLE="${INSTALL_DIR}/${EXECUTABLE}.app"
     mkdir -p "${INSTALL_DIR}"
+    if [[ -e "${APP_BUNDLE}" || -L "${APP_BUNDLE}" ]] && ! is_our_app "${APP_BUNDLE}"; then
+        echo "error: another app uses ${APP_BUNDLE}" >&2
+        exit 1
+    fi
 
     # Stop a running instance before the bundle changes.
-    if pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
+    if pgrep -x "${EXECUTABLE}" >/dev/null 2>&1; then
         echo "==> Stopping the running ${APP_NAME} instance..."
         WAS_RUNNING=1
-        pkill -x "${APP_NAME}" || true
+        pkill -x "${EXECUTABLE}" || true
         sleep 0.5
     fi
 
     rm -rf "${APP_BUNDLE}"
     cp -R "${STAGED_BUNDLE}" "${APP_BUNDLE}"
+    if [[ -d "${LEGACY_BUNDLE}" ]] && is_our_app "${LEGACY_BUNDLE}"; then
+        rm -rf "${LEGACY_BUNDLE}"
+    fi
     echo "==> Installed ${APP_BUNDLE}"
 else
     echo "==> Built ${APP_BUNDLE} (use --install to copy it into ${INSTALL_DIR})"
