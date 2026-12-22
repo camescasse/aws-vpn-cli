@@ -49,8 +49,9 @@ sudo brew services start aws-vpn-cli
 # or install the LaunchDaemon directly:
 sudo aws-vpn-cli service install --group staff
 
-# Native SwiftUI Menu Bar app (signed & notarized)
+# AWS VPN menu bar app (signed & notarized)
 brew install --cask camescasse/tap/aws-vpn-menubar
+open -a "AWS VPN"
 ```
 
 ### Self-Update
@@ -199,8 +200,7 @@ A zero-dependency native macOS 13+ SwiftUI `MenuBarExtra` app lives in `macos/AW
 ```bash
 cd macos/AWSVPNMenuBar
 swift test
-./scripts/build-app.sh --install   # builds & installs ~/Applications/AWSVPNMenuBar.app
-open ~/Applications/AWSVPNMenuBar.app
+./scripts/build-app.sh --install --launch   # installs ~/Applications/AWS VPN.app
 ```
 
 ## Testing

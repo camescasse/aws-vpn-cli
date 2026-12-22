@@ -193,7 +193,7 @@ jobs:
           fi
           ./macos/AWSVPNMenuBar/scripts/build-app.sh "${BUILD_ARGS[@]}"
 
-          APP_BUNDLE="${PWD}/macos/AWSVPNMenuBar/.build/AWSVPNMenuBar.app"
+          APP_BUNDLE="${PWD}/macos/AWSVPNMenuBar/.build/AWS VPN.app"
           if [[ "${SIGN_ENABLED}" == "true" && "${NOTARIZE_ENABLED}" == "true" ]]; then
             xcrun notarytool submit "${APP_ZIP}" \
               --key "${NOTARY_KEY_PATH}" \
@@ -360,18 +360,18 @@ jobs:
             sha256 "${SHA_MENUBAR_ZIP}"
 
             url "https://github.com/camescasse/aws-vpn-cli/releases/download/${TAG}/AWSVPNMenuBar_${VERSION}_macos.zip"
-            name "AWS VPN Menu Bar"
+            name "AWS VPN"
             desc "Native macOS menu bar utility for aws-vpn-cli"
             homepage "https://github.com/camescasse/aws-vpn-cli"
 
             depends_on macos: ">= :ventura"
 
-            app "AWSVPNMenuBar.app"
+            app "AWS VPN.app"
 
             uninstall quit: "dev.awsvpncli.menubar"
 
             caveats <<~EOS
-              AWSVPNMenuBar connects to the aws-vpn-cli daemon at /var/run/aws-vpn-cli/daemon.sock.
+              AWS VPN connects to the aws-vpn-cli daemon at /var/run/aws-vpn-cli/daemon.sock.
               Install and start the CLI daemon if you haven't already:
                 brew install camescasse/tap/aws-vpn-cli
                 sudo brew services start aws-vpn-cli
